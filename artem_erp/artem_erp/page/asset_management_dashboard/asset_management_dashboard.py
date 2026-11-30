@@ -6,7 +6,7 @@ from frappe import _
 
 
 @frappe.whitelist()
-def get_dashboard_data(filters=None):
+def get_dashboard_data(filters: dict | str | None = None):
 	"""Returns aggregated data for the Asset Management Dashboard."""
 	if isinstance(filters, str):
 		filters = frappe.parse_json(filters)
@@ -34,7 +34,8 @@ def get_dashboard_data(filters=None):
 	where_clause = " WHERE " + " AND ".join(conditions)
 
 	# 1. Summary Metrics
-	summary_sql = f"""
+	summary_sql = (
+		"""
 		SELECT
 			COUNT(*) as total_assets,
 			SUM(CASE WHEN COALESCE(custom_asset_status, 'In Stock') = 'In Stock' THEN 1 ELSE 0 END) as in_stock,
@@ -44,8 +45,9 @@ def get_dashboard_data(filters=None):
 			COUNT(DISTINCT CASE WHEN custodian IS NOT NULL AND custodian != '' THEN custodian END) as employees_with_assets
 		FROM
 			`tabAsset`
-		{where_clause}
-	"""
+		"""
+		+ where_clause
+	)
 	metrics = frappe.db.sql(summary_sql, values, as_dict=True)[0]
 	total_assets = metrics.total_assets or 0
 	in_stock = metrics.in_stock or 0
@@ -54,7 +56,8 @@ def get_dashboard_data(filters=None):
 	availability_pct = round((in_stock / total_assets * 100), 1) if total_assets > 0 else 0
 
 	# 2. Category-wise Breakdown Table
-	cat_sql = f"""
+	cat_sql = (
+		"""
 		SELECT
 			COALESCE(asset_category, 'Uncategorized') as category,
 			COUNT(*) as total,
@@ -63,12 +66,15 @@ def get_dashboard_data(filters=None):
 			SUM(CASE WHEN custom_asset_status = 'In Repair' THEN 1 ELSE 0 END) as in_repair
 		FROM
 			`tabAsset`
-		{where_clause}
+		"""
+		+ where_clause
+		+ """
 		GROUP BY
 			asset_category
 		ORDER BY
 			total DESC
-	"""
+		"""
+	)
 	category_data = frappe.db.sql(cat_sql, values, as_dict=True)
 
 	for cat in category_data:

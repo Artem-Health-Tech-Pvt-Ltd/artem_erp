@@ -286,12 +286,19 @@ def on_submit(doc, method=None):
 def remove_penalty_from_attendance_for_leave(doc):
 	"""
 	When a Leave Application is approved / submitted, remove the penalty checkbox
-	(custom_penalty = 0) from Attendance records within the leave period.
+	(custom_penalty = 0) from Attendance records within the leave period,
+	UNLESS it is a Partial Day Leave where working hours still fall short.
 	"""
 	if not doc.employee or not doc.from_date or not doc.to_date:
 		return
 
 	if not frappe.get_meta("Attendance").has_field("custom_penalty"):
+		return
+
+	# If it's a Partial Day Leave, penalties are handled by sync_partial_day_attendance_for_leave
+	# and attendance_penalty scheduler based on adjusted working hours.
+	# Do NOT unconditionally remove existing penalties for Partial Day leave!
+	if doc.custom_is_partial_day_leave:
 		return
 
 	attendance_records = frappe.get_all(

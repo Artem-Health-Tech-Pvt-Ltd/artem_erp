@@ -20,10 +20,10 @@ from artem_erp.doc_events.attendance import (
 def classify_attendance_leave_coverage(att):
 	"""
 	Classify leave or attendance request coverage for the attendance record in priority order:
-	1. Full-Day Leave
-	2. Attendance Request
-	3. Partial Day Leave (Approved)
-	4. Half-Day Leave
+	1. Full-Day Leave (Approved, docstatus = 1)
+	2. Attendance Request (Approved, docstatus = 1)
+	3. Partial Day Leave (Approved, docstatus = 1)
+	4. Half-Day Leave (Approved, docstatus = 1)
 	5. No Leave
 
 	Returns dict:
@@ -32,36 +32,18 @@ def classify_attendance_leave_coverage(att):
 	    "partial_day_type": "Late Arrival" | "Early Exit" | None,
 	    "partial_day_duration": int,
 	    "leave_application": str | None,
+	    "leave_type": str | None,
+	    "attendance_request": str | None,
+	    "reason": str | None,
+	    "half_day": int | bool,
+	    "half_day_date": str | None,
 	}
 	"""
-	# Priority 2: Check Attendance Request (direct field or in DB)
-	if att.get("attendance_request"):
-		return {
-			"type": "Attendance Request",
-			"partial_day_type": None,
-			"partial_day_duration": 0,
-			"leave_application": None,
-		}
-
-	att_req_filters = {
-		"employee": att.employee,
-		"docstatus": ["<", 2],
-		"from_date": ["<=", att.attendance_date],
-		"to_date": [">=", att.attendance_date],
-	}
-	if frappe.db.exists("Attendance Request", att_req_filters):
-		return {
-			"type": "Attendance Request",
-			"partial_day_type": None,
-			"partial_day_duration": 0,
-			"leave_application": None,
-		}
-
-	# Check Leave Application covering attendance_date (docstatus < 2, not Rejected)
+	# Check Leave Application covering attendance_date (docstatus = 1, status = Approved)
 	leave_filters = {
 		"employee": att.employee,
-		"docstatus": ["<", 2],
-		"status": ["!=", "Rejected"],
+		"docstatus": 1,
+		"status": "Approved",
 		"from_date": ["<=", att.attendance_date],
 		"to_date": [">=", att.attendance_date],
 	}
@@ -74,6 +56,7 @@ def classify_attendance_leave_coverage(att):
 			"docstatus",
 			"status",
 			"half_day",
+			"half_day_date",
 			"total_leave_days",
 			"custom_is_partial_day_leave",
 			"custom_partial_day_type",
@@ -82,54 +65,101 @@ def classify_attendance_leave_coverage(att):
 		order_by="creation desc",
 	)
 
-	# Also check attendance's own fields if set
+	# Priority 1: Check Full-Day Leave
+	for la in leave_apps:
+		if cint(la.custom_is_partial_day_leave):
+			continue
+		if (
+			cint(la.half_day)
+			or flt(la.total_leave_days) == 0.5
+			or (la.half_day_date and getdate(la.half_day_date) == getdate(att.attendance_date))
+		):
+			continue
+		return {
+			"type": "Full-Day Leave",
+			"partial_day_type": None,
+			"partial_day_duration": 0,
+			"leave_application": la.name,
+			"leave_type": la.leave_type,
+		}
+
+	if att.get("status") == "On Leave":
+		return {
+			"type": "Full-Day Leave",
+			"partial_day_type": None,
+			"partial_day_duration": 0,
+			"leave_application": att.get("leave_application"),
+			"leave_type": att.get("leave_type"),
+		}
+
+	# Priority 2: Check Approved Attendance Request (docstatus = 1)
+	att_req = None
+	if att.get("attendance_request"):
+		att_req = frappe.db.get_value(
+			"Attendance Request",
+			{"name": att.get("attendance_request"), "docstatus": 1},
+			["name", "reason", "half_day", "half_day_date"],
+			as_dict=True,
+		)
+	if not att_req:
+		att_req = frappe.db.get_value(
+			"Attendance Request",
+			{
+				"employee": att.employee,
+				"docstatus": 1,
+				"from_date": ["<=", att.attendance_date],
+				"to_date": [">=", att.attendance_date],
+			},
+			["name", "reason", "half_day", "half_day_date"],
+			as_dict=True,
+		)
+
+	if att_req:
+		return {
+			"type": "Attendance Request",
+			"partial_day_type": None,
+			"partial_day_duration": 0,
+			"leave_application": None,
+			"attendance_request": att_req.name,
+			"reason": att_req.reason,
+			"half_day": att_req.half_day,
+			"half_day_date": att_req.half_day_date,
+		}
+
+	# Priority 3: Check Approved Partial Day Leave
 	if att.get("custom_is_partial_day") and att.get("custom_partial_day_duration"):
 		return {
 			"type": "Partial Day Leave",
 			"partial_day_type": att.get("custom_partial_day_type"),
 			"partial_day_duration": cint(att.get("custom_partial_day_duration")),
 			"leave_application": att.get("leave_application"),
+			"leave_type": att.get("leave_type"),
 		}
 
 	for la in leave_apps:
-		# Check if Partial Day Leave
 		if cint(la.custom_is_partial_day_leave):
-			# Requirement 10: Only Approved Partial Day Leave provides attendance allowance
-			if la.docstatus == 1 and la.status == "Approved":
-				return {
-					"type": "Partial Day Leave",
-					"partial_day_type": la.custom_partial_day_type,
-					"partial_day_duration": cint(la.custom_partial_day_duration),
-					"leave_application": la.name,
-				}
-			# Unapproved Partial Day provides no allowance
-			continue
+			return {
+				"type": "Partial Day Leave",
+				"partial_day_type": la.custom_partial_day_type,
+				"partial_day_duration": cint(la.custom_partial_day_duration),
+				"leave_application": la.name,
+				"leave_type": la.leave_type,
+			}
 
-		# Non-Partial Day Leave: Check Half-Day vs Full-Day
-		if cint(la.half_day) or flt(la.total_leave_days) == 0.5:
+	# Priority 4: Check Approved Half-Day Leave
+	for la in leave_apps:
+		if (
+			cint(la.half_day)
+			or flt(la.total_leave_days) == 0.5
+			or (la.half_day_date and getdate(la.half_day_date) == getdate(att.attendance_date))
+		):
 			return {
 				"type": "Half-Day Leave",
 				"partial_day_type": None,
 				"partial_day_duration": 0,
 				"leave_application": la.name,
+				"leave_type": la.leave_type,
 			}
-		else:
-			# Priority 1: Full-Day Leave
-			return {
-				"type": "Full-Day Leave",
-				"partial_day_type": None,
-				"partial_day_duration": 0,
-				"leave_application": la.name,
-			}
-
-	# Check attendance status directly
-	if att.get("status") == "On Leave":
-		return {
-			"type": "Full-Day Leave",
-			"partial_day_type": None,
-			"partial_day_duration": 0,
-			"leave_application": None,
-		}
 
 	return {
 		"type": "No Leave",
@@ -206,7 +236,7 @@ def is_working_hours_completed(att, partial_day_duration=0):
 
 	# If shift has thresholds, check actual working_hours against adjusted thresholds
 	shift_name = get_attendance_shift(att)
-	if shift_name:
+	if shift_name and frappe.db.exists("Shift Type", shift_name):
 		shift_doc = frappe.get_cached_doc("Shift Type", shift_name)
 		threshold_half_day = flt(shift_doc.working_hours_threshold_for_half_day)
 		threshold_absent = flt(shift_doc.working_hours_threshold_for_absent)
@@ -257,7 +287,7 @@ def determine_penalty_status(att, partial_day_duration=0):
 	allowance_hours = flt(partial_day_duration) / 60.0
 
 	shift_name = get_attendance_shift(att)
-	if shift_name:
+	if shift_name and frappe.db.exists("Shift Type", shift_name):
 		shift_doc = frappe.get_cached_doc("Shift Type", shift_name)
 		threshold_absent = flt(shift_doc.working_hours_threshold_for_absent)
 		threshold_half_day = flt(shift_doc.working_hours_threshold_for_half_day)
@@ -299,7 +329,7 @@ def is_half_day_leave_hours_completed(att):
 		return False
 
 	shift_name = get_attendance_shift(att)
-	if shift_name:
+	if shift_name and frappe.db.exists("Shift Type", shift_name):
 		shift_doc = frappe.get_cached_doc("Shift Type", shift_name)
 		threshold_absent = flt(shift_doc.working_hours_threshold_for_absent)
 		if threshold_absent > 0:
@@ -435,6 +465,7 @@ def get_eligible_attendance_records(up_to_date=None, from_date=None, **kwargs):
 	or_filters = [
 		{"status": ["in", ["Half Day", "Absent"]]},
 		{"late_entry": 1},
+		{"early_exit": 1},
 		{"custom_penalty": 1},
 	]
 
@@ -509,16 +540,40 @@ def process_attendance_penalties(up_to_date=None, from_date=None, **kwargs):
 	if not apply_attendance_penalty and not apply_late_entry_penalty:
 		return []
 
+	processed_records = []
+
+	# Clean up any cancelled Attendance records (docstatus = 2) that still have custom_penalty = 1
+	cutoff_date = getdate(up_to_date) if up_to_date else getdate()
+	start_date = getdate(from_date) if from_date else get_first_day(cutoff_date)
+	cancelled_penalized = frappe.get_all(
+		"Attendance",
+		filters={
+			"docstatus": 2,
+			"custom_penalty": 1,
+			"attendance_date": ["between", [start_date, cutoff_date]],
+		},
+		pluck="name",
+	)
+	if cancelled_penalized:
+		Attendance = frappe.qb.DocType("Attendance")
+		(
+			frappe.qb.update(Attendance)
+			.set(Attendance.custom_penalty, 0)
+			.where(Attendance.name.isin(cancelled_penalized))
+		).run()
+		processed_records.extend(cancelled_penalized)
+
 	eligible_records = get_eligible_attendance_records(up_to_date=up_to_date, from_date=from_date)
 	if not eligible_records:
-		return []
+		if processed_records:
+			frappe.db.commit()  # nosemgrep
+		return processed_records
 
 	# Sort records by employee, attendance_date, creation to process chronologically per employee
 	eligible_records.sort(key=lambda r: (r.employee, getdate(r.attendance_date), r.creation))
 
 	batch_names = [r.name for r in eligible_records]
 	month_allowed_late_counts = {}
-	processed_records = []
 
 	for att in eligible_records:
 		current_penalty = cint(getattr(att, "custom_penalty", 0))
@@ -529,11 +584,30 @@ def process_attendance_penalties(up_to_date=None, from_date=None, **kwargs):
 		# Priority 1: Full-Day Leave
 		# ---------------------------------------------------------
 		if cov_type == "Full-Day Leave":
+			update_values = {}
 			if current_penalty:
-				frappe.db.set_value("Attendance", att.name, "custom_penalty", 0)
+				update_values["custom_penalty"] = 0
+			if att.status != "On Leave":
+				update_values["status"] = "On Leave"
+			if (
+				coverage.get("leave_application")
+				and att.get("leave_application") != coverage["leave_application"]
+			):
+				update_values["leave_application"] = coverage["leave_application"]
+			if coverage.get("leave_type") and att.get("leave_type") != coverage["leave_type"]:
+				update_values["leave_type"] = coverage["leave_type"]
+			if cint(att.get("late_entry")):
+				update_values["late_entry"] = 0
+			if cint(att.get("early_exit")):
+				update_values["early_exit"] = 0
+
+			if update_values:
+				frappe.db.set_value("Attendance", att.name, update_values)
 				add_attendance_penalty_comment(
 					att.name,
-					_("Attendance penalty removed: Covered by Full-Day Leave."),
+					_("Attendance updated: Covered by approved Full-Day Leave ({0}).").format(
+						coverage.get("leave_type") or ""
+					),
 				)
 				processed_records.append(att.name)
 			continue
@@ -542,11 +616,35 @@ def process_attendance_penalties(up_to_date=None, from_date=None, **kwargs):
 		# Priority 2: Attendance Request
 		# ---------------------------------------------------------
 		if cov_type == "Attendance Request":
+			req_status = "Present"
+			if coverage.get("half_day"):
+				req_status = "Half Day"
+			elif coverage.get("reason") == "Work From Home":
+				req_status = "Work From Home"
+
+			update_values = {}
 			if current_penalty:
-				frappe.db.set_value("Attendance", att.name, "custom_penalty", 0)
+				update_values["custom_penalty"] = 0
+			if att.status != req_status:
+				update_values["status"] = req_status
+			if (
+				coverage.get("attendance_request")
+				and att.get("attendance_request") != coverage["attendance_request"]
+			):
+				update_values["attendance_request"] = coverage["attendance_request"]
+			if req_status in ("Work From Home", "Present"):
+				if cint(att.get("late_entry")):
+					update_values["late_entry"] = 0
+				if cint(att.get("early_exit")):
+					update_values["early_exit"] = 0
+
+			if update_values:
+				frappe.db.set_value("Attendance", att.name, update_values)
 				add_attendance_penalty_comment(
 					att.name,
-					_("Attendance penalty removed: Covered by Attendance Request."),
+					_("Attendance updated: Covered by approved Attendance Request ({0}).").format(
+						coverage.get("reason") or req_status
+					),
 				)
 				processed_records.append(att.name)
 			continue
@@ -557,6 +655,17 @@ def process_attendance_penalties(up_to_date=None, from_date=None, **kwargs):
 		# complete minimum required working hours: Attendance -> Absent + Penalty
 		# ---------------------------------------------------------
 		if cov_type == "Half-Day Leave":
+			update_leave = {}
+			if (
+				coverage.get("leave_application")
+				and att.get("leave_application") != coverage["leave_application"]
+			):
+				update_leave["leave_application"] = coverage["leave_application"]
+			if coverage.get("leave_type") and att.get("leave_type") != coverage["leave_type"]:
+				update_leave["leave_type"] = coverage["leave_type"]
+			if update_leave:
+				frappe.db.set_value("Attendance", att.name, update_leave)
+
 			if not is_half_day_leave_hours_completed(att):
 				if apply_attendance_penalty and not current_penalty:
 					penalty_status = "Absent"

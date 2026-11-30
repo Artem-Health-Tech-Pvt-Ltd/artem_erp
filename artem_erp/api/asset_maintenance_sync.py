@@ -322,7 +322,7 @@ def on_asset_repair_update(doc, method=None):
 
 
 @frappe.whitelist()
-def create_or_open_asset_repair(asset_name, row_id):
+def create_or_open_asset_repair(asset_name: str, row_id: str):
 	"""Whitelisted API called by the Desk UI button to create or open
 	the corresponding standard Asset Repair record from a child table row."""
 	if not asset_name or not row_id:

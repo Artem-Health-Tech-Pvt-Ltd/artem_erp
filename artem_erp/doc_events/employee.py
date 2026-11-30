@@ -49,7 +49,7 @@ def onload(doc, method=None):
 
 
 @frappe.whitelist()
-def get_employee_assigned_assets(employee):
+def get_employee_assigned_assets(employee: str):
 	"""Return all active assets assigned to this employee."""
 	if not employee:
 		return []

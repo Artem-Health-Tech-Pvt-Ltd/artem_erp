@@ -165,7 +165,8 @@ def get_data(filters):
 
 	where_clause = (" WHERE " + " AND ".join(conditions)) if conditions else ""
 
-	sql = f"""
+	sql = (
+		"""
 		SELECT
 			h.name,
 			h.asset,
@@ -190,10 +191,13 @@ def get_data(filters):
 			`tabEmployee` e ON h.employee = e.name
 		LEFT JOIN
 			`tabAsset` a ON h.asset = a.name
-		{where_clause}
+		"""
+		+ where_clause
+		+ """
 		ORDER BY
 			h.assignment_date DESC, h.creation DESC
-	"""
+		"""
+	)
 
 	return frappe.db.sql(sql, values, as_dict=True)
 

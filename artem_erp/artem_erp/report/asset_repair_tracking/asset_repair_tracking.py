@@ -102,9 +102,10 @@ def get_data(filters):
 		conditions.append("a.custodian = %(custodian)s")
 		values["custodian"] = filters["custodian"]
 
-	where_clause = f"WHERE {' AND '.join(conditions)}"
+	where_clause = "WHERE " + " AND ".join(conditions)
 
-	sql = f"""
+	sql = (
+		"""
 		SELECT
 			a.name,
 			a.asset_name,
@@ -133,11 +134,14 @@ def get_data(filters):
 					GROUP BY parent
 				)
 		) last_rec ON last_rec.parent = a.name
-		{where_clause}
+		"""
+		+ where_clause
+		+ """
 		ORDER BY
 			last_rec.maintenance_date DESC,
 			a.name ASC
-	"""
+		"""
+	)
 
 	return frappe.db.sql(sql, values, as_dict=1)
 

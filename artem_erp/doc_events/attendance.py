@@ -294,6 +294,8 @@ def apply_partial_day_to_attendance(doc, method=None):
 					doc.status = "Absent"
 				else:
 					doc.status = "Half Day"
+				# When adjusted required hours are not met, penalty applies/remains
+				doc.custom_penalty = 1
 		elif doc.status == "On Leave":
 			# If 0 working hours, Partial Day leave does not give full-day attendance
 			doc.status = "Absent"
@@ -368,30 +370,128 @@ def sync_partial_day_attendance_for_leave(leave_doc):
 def clear_partial_day_attendance_for_leave(leave_doc):
 	"""
 	Triggered when a Partial Day Leave Application is cancelled.
-	Clears Partial Day allowances from linked Attendance.
+	Clears Partial Day allowances from linked Attendance across all docstatuses (active or cancelled),
+	and restores normal attendance status & penalty based on shift working hours.
 	"""
 	if not leave_doc.employee or not leave_doc.from_date:
 		return
 
-	att_name = frappe.db.get_value(
+	att_names = frappe.get_all(
 		"Attendance",
-		{
+		filters={
 			"employee": leave_doc.employee,
 			"attendance_date": leave_doc.from_date,
-			"docstatus": ["<", 2],
 		},
-		"name",
+		pluck="name",
 	)
 
-	if att_name:
-		att_doc = frappe.get_doc("Attendance", att_name)
-		att_doc.custom_is_partial_day = 0
-		att_doc.custom_partial_day_type = None
-		att_doc.custom_partial_day_duration = 0
-		att_doc.custom_adjusted_required_hours = 0.0
-		att_doc.flags.ignore_permissions = True
-		att_doc.flags.ignore_validate = True
-		att_doc.save()
+	# Also check by direct leave_application link
+	linked_names = frappe.get_all(
+		"Attendance",
+		filters={"leave_application": leave_doc.name},
+		pluck="name",
+	)
+	all_names = list(set(att_names + linked_names))
+
+	for name in all_names:
+		clear_values = {
+			"custom_is_partial_day": 0,
+			"custom_partial_day_type": None,
+			"custom_partial_day_duration": 0,
+			"custom_adjusted_required_hours": 0.0,
+		}
+		current_att = frappe.db.get_value(
+			"Attendance",
+			name,
+			[
+				"leave_application",
+				"docstatus",
+				"working_hours",
+				"shift",
+				"status",
+				"late_entry",
+				"early_exit",
+				"custom_penalty",
+				"in_time",
+				"out_time",
+			],
+			as_dict=True,
+		)
+		if current_att and current_att.leave_application == leave_doc.name:
+			clear_values["leave_application"] = None
+			clear_values["leave_type"] = None
+
+		# If attendance is active (docstatus < 2), re-evaluate status and penalty based on shift rules
+		if current_att and current_att.docstatus < 2:
+			wh = flt(current_att.working_hours)
+			shift_name = current_att.shift
+			if not shift_name:
+				from artem_erp.scheduler_events.attendance_penalty import get_attendance_shift
+
+				shift_name = get_attendance_shift(current_att)
+				if shift_name:
+					clear_values["shift"] = shift_name
+
+			if shift_name and frappe.db.exists("Shift Type", shift_name):
+				shift_doc = frappe.get_cached_doc("Shift Type", shift_name)
+				th_half = flt(shift_doc.working_hours_threshold_for_half_day)
+				th_absent = flt(shift_doc.working_hours_threshold_for_absent)
+				shift_start = shift_doc.start_time
+				shift_end = shift_doc.end_time
+				late_grace = cint(getattr(shift_doc, "late_entry_grace_period", 0))
+				early_grace = cint(getattr(shift_doc, "early_exit_grace_period", 0))
+
+				# Re-evaluate early exit
+				if shift_end and current_att.out_time:
+					out_td = _to_timedelta_safe(current_att.out_time)
+					end_td = _to_timedelta_safe(shift_end)
+					if out_td and end_td:
+						min_allowed = end_td - datetime.timedelta(minutes=early_grace)
+						if out_td < min_allowed:
+							clear_values["early_exit"] = 1
+
+				# Re-evaluate late entry
+				if shift_start and current_att.in_time:
+					in_td = _to_timedelta_safe(current_att.in_time)
+					start_td = _to_timedelta_safe(shift_start)
+					if in_td and start_td:
+						max_allowed = start_td + datetime.timedelta(minutes=late_grace)
+						if in_td > max_allowed:
+							clear_values["late_entry"] = 1
+
+				# Re-evaluate status based on unadjusted shift requirements
+				normal_shift_hours = get_shift_duration_hours(shift_name)
+				if wh <= 0:
+					clear_values["status"] = "Absent"
+					clear_values["custom_penalty"] = 1
+				elif th_absent and wh < th_absent:
+					clear_values["status"] = "Absent"
+					clear_values["custom_penalty"] = 1
+				elif th_half and wh < th_half:
+					clear_values["status"] = "Half Day"
+					clear_values["custom_penalty"] = 1
+				elif normal_shift_hours and wh < normal_shift_hours:
+					clear_values["status"] = "Half Day"
+					clear_values["custom_penalty"] = 1
+				else:
+					clear_values["status"] = "Present"
+					clear_values["custom_penalty"] = 0
+			else:
+				# No shift: fallback to 4.0h half-day / 8.0h present
+				if wh <= 0:
+					clear_values["status"] = "Absent"
+					clear_values["custom_penalty"] = 1
+				elif wh < 4.0:
+					clear_values["status"] = "Absent"
+					clear_values["custom_penalty"] = 1
+				elif wh < 8.0:
+					clear_values["status"] = "Half Day"
+					clear_values["custom_penalty"] = 1
+				else:
+					clear_values["status"] = "Present"
+					clear_values["custom_penalty"] = 0
+
+		frappe.db.set_value("Attendance", name, clear_values, update_modified=False)
 
 
 def on_cancel(doc, method=None):
@@ -399,7 +499,8 @@ def on_cancel(doc, method=None):
 	When an Attendance record is cancelled:
 	Remove the attendance penalty (custom_penalty = 0).
 	"""
-	if getattr(doc, "custom_penalty", 0):
+	doc.custom_penalty = 0
+	if frappe.get_meta("Attendance").has_field("custom_penalty"):
 		frappe.db.set_value(
 			"Attendance",
 			doc.name,

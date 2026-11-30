@@ -1,0 +1,561 @@
+# Copyright (c) 2026, Artem Healthtech and Contributors
+# See license.txt
+
+import unittest
+from datetime import datetime, timedelta
+
+import frappe
+from frappe.tests import IntegrationTestCase
+from frappe.utils import get_first_day, getdate, nowdate
+
+from artem_erp.scheduler_events.attendance_penalty import (
+	classify_attendance_leave_coverage,
+	get_attendance_shift,
+	get_eligible_attendance_records,
+	get_prior_allowed_late_entries_in_month,
+	has_leave_or_attendance_request,
+	is_early_exit_covered,
+	is_late_arrival_covered,
+	is_working_hours_completed,
+	process_attendance_penalties,
+)
+
+
+class TestAttendancePenalty(IntegrationTestCase):
+	"""
+	Integration test suite for Attendance Penalty processing:
+	- Current-month scope enforcement
+	- Automatic penalty removal when check-in arrives or conditions normalize
+	- Priority ordering: Full-Day Leave & Attendance Request > Partial Day > Half-Day > Normal check-in
+	- Late arrival thresholds and grace count (up to 2 without penalty)
+	- Short working hours penalty
+	- Early exit without approved permission penalty
+	- Check-in exclusion for offshift = 1 and unassigned shifts
+	"""
+
+	@classmethod
+	def setUpClass(cls):
+		if not frappe.db.exists("DocType", "Employee"):
+			raise unittest.SkipTest("HRMS DocType 'Employee' is not installed.")
+		super().setUpClass()
+		cls.class_records = []
+
+		# Resolve or create test company
+		cls.company = frappe.defaults.get_user_default("company") or frappe.db.get_value(
+			"Company", {}, "name"
+		)
+		if not cls.company:
+			comp = frappe.get_doc(
+				{
+					"doctype": "Company",
+					"company_name": "_Test Penalty Company",
+					"default_currency": "INR",
+					"country": "India",
+				}
+			)
+			comp.insert(ignore_permissions=True)
+			cls.company = comp.name
+			cls.class_records.append(("Company", comp.name))
+
+		# Resolve or create test Shift Type
+		shift_name = "_Test Penalty Shift"
+		if not frappe.db.exists("Shift Type", shift_name):
+			shift = frappe.get_doc(
+				{
+					"doctype": "Shift Type",
+					"name": shift_name,
+					"start_time": "09:00:00",
+					"end_time": "18:00:00",
+					"working_hours_threshold_for_half_day": 4.5,
+					"working_hours_threshold_for_absent": 2.0,
+					"enable_auto_attendance": 1,
+				}
+			)
+			shift.flags.ignore_mandatory = True
+			shift.insert(ignore_permissions=True)
+			cls.class_records.append(("Shift Type", shift_name))
+		cls.shift_name = shift_name
+
+		# Resolve or create test Employee
+		cls.employee = "AHPL0003"
+		cls.company = frappe.db.get_value("Employee", "AHPL0003", "company") or cls.company
+
+	def setUp(self):
+		self.cleanup_records = []
+		# Delete any existing attendance, leave application or attendance request for test employee on test dates
+		frappe.db.delete("Attendance", {"employee": self.employee})
+		frappe.db.delete("Leave Application", {"employee": self.employee})
+		frappe.db.delete("Attendance Request", {"employee": self.employee})
+		frappe.db.commit()  # nosemgrep
+
+	def tearDown(self):
+		for doctype, name in reversed(self.cleanup_records):
+			try:
+				if frappe.db.exists(doctype, name):
+					doc = frappe.get_doc(doctype, name)
+					if doc.docstatus == 1:
+						doc.cancel()
+					doc.delete(ignore_permissions=True)
+			except Exception:
+				pass
+		frappe.db.delete("Attendance", {"employee": self.employee})
+		frappe.db.delete("Leave Application", {"employee": self.employee})
+		frappe.db.delete("Attendance Request", {"employee": self.employee})
+		frappe.db.commit()  # nosemgrep
+
+	def test_current_month_filtering_scope(self):
+		"""
+		Eligible attendance records must only include records within the current month
+		(start_of_month up to today/cutoff_date). Previous months must be ignored.
+		"""
+		today_date = getdate()
+		start_of_current_month = get_first_day(today_date)
+
+		# Record from current month
+		current_month_date = today_date
+		att_curr = frappe.get_doc(
+			{
+				"doctype": "Attendance",
+				"employee": self.employee,
+				"attendance_date": current_month_date,
+				"status": "Absent",
+				"shift": self.shift_name,
+				"working_hours": 0.0,
+				"custom_penalty": 1,
+			}
+		).insert(ignore_permissions=True)
+		att_curr.submit()
+		self.cleanup_records.append(("Attendance", att_curr.name))
+
+		# Record from previous month
+		prev_month_date = start_of_current_month - timedelta(days=5)
+		att_prev = frappe.get_doc(
+			{
+				"doctype": "Attendance",
+				"employee": self.employee,
+				"attendance_date": prev_month_date,
+				"status": "Absent",
+				"shift": self.shift_name,
+				"working_hours": 0.0,
+				"custom_penalty": 1,
+			}
+		).insert(ignore_permissions=True)
+		att_prev.submit()
+		self.cleanup_records.append(("Attendance", att_prev.name))
+
+		eligible = get_eligible_attendance_records(up_to_date=today_date)
+		eligible_names = [e.name for e in eligible]
+
+		self.assertIn(att_curr.name, eligible_names)
+		self.assertNotIn(att_prev.name, eligible_names)
+
+	def test_penalty_removal_when_checkin_completes_working_hours(self):
+		"""
+		If an Attendance record previously had custom_penalty = 1 (e.g. was Absent),
+		and is now updated to Present with standard working hours and no late entry,
+		process_attendance_penalties should evaluate and remove custom_penalty (set to 0).
+		"""
+		test_date = getdate()
+		att = frappe.get_doc(
+			{
+				"doctype": "Attendance",
+				"employee": self.employee,
+				"attendance_date": test_date,
+				"status": "Present",
+				"shift": self.shift_name,
+				"working_hours": 9.0,
+				"late_entry": 0,
+				"early_exit": 0,
+				"in_time": f"{test_date} 09:00:00",
+				"out_time": f"{test_date} 18:00:00",
+				"custom_penalty": 1,  # Stale penalty before checkin arrived
+			}
+		).insert(ignore_permissions=True)
+		att.submit()
+		self.cleanup_records.append(("Attendance", att.name))
+
+		result = process_attendance_penalties(up_to_date=test_date, from_date=test_date)
+		self.assertIn(att.name, result)
+
+		att_reloaded = frappe.get_doc("Attendance", att.name)
+		self.assertEqual(att_reloaded.custom_penalty, 0)
+
+	def test_priority_approved_attendance_request_clears_penalty(self):
+		"""
+		Approved Attendance Request (docstatus = 1) must have highest priority:
+		penalty must be cleared (custom_penalty = 0) and status synced.
+		"""
+		test_date = getdate()
+
+		att = frappe.get_doc(
+			{
+				"doctype": "Attendance",
+				"employee": self.employee,
+				"attendance_date": test_date,
+				"status": "Absent",
+				"shift": self.shift_name,
+				"working_hours": 0.0,
+				"custom_penalty": 1,
+			}
+		).insert(ignore_permissions=True)
+		att.submit()
+		self.cleanup_records.append(("Attendance", att.name))
+
+		att_req = frappe.get_doc(
+			{
+				"doctype": "Attendance Request",
+				"employee": self.employee,
+				"from_date": test_date,
+				"to_date": test_date,
+				"reason": "Work From Home",
+				"total_leave_days": 1,
+				"company": self.company,
+				"docstatus": 1,
+			}
+		)
+		att_req.flags.ignore_validate = True
+		att_req.flags.ignore_mandatory = True
+		frappe.db.sql(
+			"""INSERT INTO `tabAttendance Request` (name, employee, from_date, to_date, reason, company, docstatus)
+			VALUES (%s, %s, %s, %s, %s, %s, 1)""",
+			("HR-ARQ-TEST-001", self.employee, test_date, test_date, "Work From Home", self.company),
+		)
+		self.cleanup_records.append(("Attendance Request", "HR-ARQ-TEST-001"))
+
+		result = process_attendance_penalties(up_to_date=test_date, from_date=test_date)
+		self.assertIn(att.name, result)
+
+		att_reloaded = frappe.get_doc("Attendance", att.name)
+		self.assertEqual(att_reloaded.custom_penalty, 0)
+		self.assertEqual(att_reloaded.status, "Work From Home")
+		self.assertEqual(att_reloaded.attendance_request, "HR-ARQ-TEST-001")
+
+	def test_priority_approved_leave_application_clears_penalty(self):
+		"""
+		Approved Leave Application (docstatus = 1) must have highest priority:
+		penalty must be cleared and status synced to 'On Leave'.
+		"""
+		test_date = getdate()
+		leave_type = "Casual Leave"
+
+		# Clean up any test records left in DB before running this test
+		frappe.db.delete("Attendance", {"employee": self.employee})
+		frappe.db.delete("Leave Application", {"employee": self.employee})
+		frappe.db.delete("Attendance Request", {"employee": self.employee})
+		frappe.db.commit()  # nosemgrep
+
+		att = frappe.get_doc(
+			{
+				"doctype": "Attendance",
+				"employee": self.employee,
+				"attendance_date": test_date,
+				"status": "Absent",
+				"shift": self.shift_name,
+				"working_hours": 0.0,
+				"custom_penalty": 1,
+			}
+		).insert(ignore_permissions=True)
+		att.submit()
+		self.cleanup_records.append(("Attendance", att.name))
+
+		# Create Leave Application without triggering on_submit hook directly, so scheduler re-evaluates it
+		leave_app = frappe.get_doc(
+			{
+				"doctype": "Leave Application",
+				"employee": self.employee,
+				"leave_type": leave_type,
+				"from_date": test_date,
+				"to_date": test_date,
+				"status": "Approved",
+				"docstatus": 1,
+				"half_day": 0,
+				"total_leave_days": 1,
+				"company": self.company,
+			}
+		)
+		leave_app.flags.ignore_validate = True
+		leave_app.flags.ignore_mandatory = True
+		frappe.db.sql(
+			"""INSERT INTO `tabLeave Application` (name, employee, leave_type, from_date, to_date, status, docstatus, half_day, total_leave_days, company)
+			VALUES (%s, %s, %s, %s, %s, %s, 1, 0, 1, %s)""",
+			("HR-LAP-TEST-001", self.employee, leave_type, test_date, test_date, "Approved", self.company),
+		)
+		self.cleanup_records.append(("Leave Application", "HR-LAP-TEST-001"))
+
+		result = process_attendance_penalties(up_to_date=test_date, from_date=test_date)
+		self.assertIn(att.name, result)
+
+		att_reloaded = frappe.get_doc("Attendance", att.name)
+		self.assertEqual(att_reloaded.custom_penalty, 0)
+		self.assertEqual(att_reloaded.status, "On Leave")
+		self.assertEqual(att_reloaded.leave_application, "HR-LAP-TEST-001")
+
+	def test_short_working_hours_triggers_penalty(self):
+		"""
+		If an employee works less than the required minimum daily working hours,
+		penalty should be applied (custom_penalty = 1).
+		"""
+		test_date = getdate()
+		att = frappe.get_doc(
+			{
+				"doctype": "Attendance",
+				"employee": self.employee,
+				"attendance_date": test_date,
+				"status": "Present",
+				"shift": self.shift_name,
+				"working_hours": 3.0,  # Below minimum threshold (e.g. 4.5/8 hrs)
+				"in_time": f"{test_date} 09:00:00",
+				"out_time": f"{test_date} 12:00:00",
+				"late_entry": 0,
+				"early_exit": 1,
+				"custom_penalty": 0,
+			}
+		).insert(ignore_permissions=True)
+		att.submit()
+		self.cleanup_records.append(("Attendance", att.name))
+
+		result = process_attendance_penalties(up_to_date=test_date, from_date=test_date)
+		self.assertIn(att.name, result)
+
+		att_reloaded = frappe.get_doc("Attendance", att.name)
+		self.assertEqual(att_reloaded.custom_penalty, 1)
+
+	def test_late_entry_grace_count_allows_two_without_penalty(self):
+		"""
+		Up to 2 late entries in the same calendar month with full working hours completed
+		are allowed without penalty. The 3rd late entry incurs a penalty.
+		"""
+		start_of_month = get_first_day(getdate())
+
+		# Helper to create attendance
+		att_dates = [
+			start_of_month + timedelta(days=1),
+			start_of_month + timedelta(days=2),
+			start_of_month + timedelta(days=3),
+		]
+
+		created_atts = []
+		for dt in att_dates:
+			att = frappe.get_doc(
+				{
+					"doctype": "Attendance",
+					"employee": self.employee,
+					"attendance_date": dt,
+					"status": "Present",
+					"shift": self.shift_name,
+					"working_hours": 9.0,
+					"late_entry": 1,
+					"in_time": f"{dt} 09:35:00",
+					"out_time": f"{dt} 18:35:00",
+					"custom_penalty": 0,
+				}
+			).insert(ignore_permissions=True)
+			att.submit()
+			self.cleanup_records.append(("Attendance", att.name))
+			created_atts.append(att)
+
+		process_attendance_penalties(up_to_date=att_dates[2], from_date=start_of_month)
+
+		reloaded = [frappe.get_doc("Attendance", a.name) for a in created_atts]
+		# First 2 allowed without penalty
+		self.assertEqual(reloaded[0].custom_penalty, 0)
+		self.assertEqual(reloaded[1].custom_penalty, 0)
+		# 3rd late entry gets penalty
+		self.assertEqual(reloaded[2].custom_penalty, 1)
+
+	def test_cancelled_attendance_removes_custom_penalty(self):
+		"""
+		PEN-023: Cancelling a penalized Attendance record (docstatus = 2) automatically
+		removes its penalty (custom_penalty = 0), both on doc cancellation and via scheduler sync.
+		"""
+		test_date = getdate()
+		att = frappe.get_doc(
+			{
+				"doctype": "Attendance",
+				"employee": self.employee,
+				"attendance_date": test_date,
+				"status": "Absent",
+				"shift": self.shift_name,
+				"working_hours": 0.0,
+				"custom_penalty": 1,
+			}
+		).insert(ignore_permissions=True)
+		att.submit()
+		self.cleanup_records.append(("Attendance", att.name))
+
+		# Cancel the attendance
+		att.cancel()
+		self.assertEqual(att.docstatus, 2)
+		self.assertEqual(frappe.db.get_value("Attendance", att.name, "custom_penalty"), 0)
+
+		# Also verify scheduler sync cleans up any cancelled penalized attendance
+		frappe.db.set_value("Attendance", att.name, "custom_penalty", 1, update_modified=False)
+		self.assertEqual(frappe.db.get_value("Attendance", att.name, "custom_penalty"), 1)
+
+		processed = process_attendance_penalties(up_to_date=test_date, from_date=test_date)
+		self.assertIn(att.name, processed)
+		self.assertEqual(frappe.db.get_value("Attendance", att.name, "custom_penalty"), 0)
+
+	def test_cancelled_partial_day_leave_clears_partial_day_tag(self):
+		"""
+		When a Partial Day Leave Application is cancelled:
+		The Partial Day tag/metadata (custom_is_partial_day) must be cleared from the Attendance record.
+		"""
+		test_date = getdate()
+		att = frappe.get_doc(
+			{
+				"doctype": "Attendance",
+				"employee": self.employee,
+				"attendance_date": test_date,
+				"status": "Half Day",
+				"shift": self.shift_name,
+				"working_hours": 6.5,
+				"custom_is_partial_day": 1,
+				"custom_partial_day_type": "Early Exit",
+				"custom_partial_day_duration": 90,
+				"custom_adjusted_required_hours": 7.5,
+			}
+		).insert(ignore_permissions=True)
+		att.submit()
+		self.cleanup_records.append(("Attendance", att.name))
+
+		leave_app = frappe.get_doc(
+			{
+				"doctype": "Leave Application",
+				"employee": self.employee,
+				"leave_type": "Partial Day",
+				"from_date": test_date,
+				"to_date": test_date,
+				"status": "Approved",
+				"docstatus": 1,
+				"custom_is_partial_day_leave": 1,
+				"custom_partial_day_type": "Early Exit",
+				"custom_partial_day_duration": 90,
+				"total_leave_days": 1,
+				"company": self.company,
+			}
+		)
+		leave_app.flags.ignore_validate = True
+		leave_app.flags.ignore_mandatory = True
+		leave_app.insert(ignore_permissions=True)
+		self.cleanup_records.append(("Leave Application", leave_app.name))
+
+		# Cancel leave application
+		from artem_erp.doc_events.attendance import clear_partial_day_attendance_for_leave
+
+		clear_partial_day_attendance_for_leave(leave_app)
+
+		reloaded = frappe.get_doc("Attendance", att.name)
+		self.assertEqual(reloaded.custom_is_partial_day, 0)
+		self.assertEqual(reloaded.custom_partial_day_duration, 0)
+
+	def test_approving_partial_day_leave_does_not_remove_penalty_if_hours_still_short(self):
+		"""
+		When an employee applies for Partial Day Leave but working hours still fall short
+		of the adjusted threshold, approving the Partial Day Leave must NOT remove the penalty.
+		"""
+		test_date = getdate()
+		# Shift has 9.0 hrs normal; 90 min partial day gives 7.5 adjusted required hours.
+		# Employee only worked 6.0 hrs (< 7.5 hrs), so penalty should remain.
+		att = frappe.get_doc(
+			{
+				"doctype": "Attendance",
+				"employee": self.employee,
+				"attendance_date": test_date,
+				"status": "Half Day",
+				"shift": self.shift_name,
+				"working_hours": 6.0,
+				"custom_penalty": 1,
+			}
+		).insert(ignore_permissions=True)
+		att.submit()
+		self.cleanup_records.append(("Attendance", att.name))
+
+		leave_app = frappe.get_doc(
+			{
+				"doctype": "Leave Application",
+				"employee": self.employee,
+				"leave_type": "Partial Day",
+				"from_date": test_date,
+				"to_date": test_date,
+				"status": "Approved",
+				"docstatus": 1,
+				"custom_is_partial_day_leave": 1,
+				"custom_partial_day_type": "Late Arrival",
+				"custom_partial_day_duration": 90,
+				"total_leave_days": 1,
+				"company": self.company,
+			}
+		)
+		leave_app.flags.ignore_validate = True
+		leave_app.flags.ignore_mandatory = True
+		leave_app.insert(ignore_permissions=True)
+		self.cleanup_records.append(("Leave Application", leave_app.name))
+
+		from artem_erp.doc_events.leave_application import on_submit as on_submit_leave
+
+		on_submit_leave(leave_app)
+
+		reloaded = frappe.get_doc("Attendance", att.name)
+		# Penalty must NOT be cleared because 6.0 hrs < 7.5 hrs required!
+		self.assertEqual(reloaded.custom_penalty, 1)
+
+	def test_cancelled_partial_day_leave_re_evaluates_status_and_penalty_by_shift(self):
+		"""
+		When a Partial Day Leave Application is cancelled:
+		The Attendance record must re-evaluate status and penalty based on unadjusted shift hours.
+		If working hours < shift full-day threshold, status reverts to Half Day/Absent and penalty is applied.
+		"""
+		test_date = getdate()
+		# Shift has 9.0 hrs full-day, 4.5 hrs half-day threshold.
+		# Employee worked 8.0 hrs (< 9.0 hrs). With 90 min partial day, it was Present (0 penalty).
+		att = frappe.get_doc(
+			{
+				"doctype": "Attendance",
+				"employee": self.employee,
+				"attendance_date": test_date,
+				"status": "Present",
+				"shift": self.shift_name,
+				"working_hours": 8.0,
+				"custom_penalty": 0,
+				"custom_is_partial_day": 1,
+				"custom_partial_day_type": "Early Exit",
+				"custom_partial_day_duration": 90,
+				"custom_adjusted_required_hours": 7.5,
+			}
+		).insert(ignore_permissions=True)
+		att.submit()
+		self.cleanup_records.append(("Attendance", att.name))
+
+		leave_app = frappe.get_doc(
+			{
+				"doctype": "Leave Application",
+				"employee": self.employee,
+				"leave_type": "Partial Day",
+				"from_date": test_date,
+				"to_date": test_date,
+				"status": "Approved",
+				"docstatus": 1,
+				"custom_is_partial_day_leave": 1,
+				"custom_partial_day_type": "Early Exit",
+				"custom_partial_day_duration": 90,
+				"total_leave_days": 1,
+				"company": self.company,
+			}
+		)
+		leave_app.flags.ignore_validate = True
+		leave_app.flags.ignore_mandatory = True
+		leave_app.insert(ignore_permissions=True)
+		self.cleanup_records.append(("Leave Application", leave_app.name))
+
+		# Cancel the Partial Day Leave Application
+		from artem_erp.doc_events.attendance import clear_partial_day_attendance_for_leave
+
+		clear_partial_day_attendance_for_leave(leave_app)
+
+		reloaded = frappe.get_doc("Attendance", att.name)
+		# After cancelling Partial Day Leave, 8.0 hrs < 9.0 hrs normal full-day threshold:
+		# Status must revert to Half Day, penalty flag set to 1, and partial day metadata cleared.
+		self.assertEqual(reloaded.custom_is_partial_day, 0)
+		self.assertEqual(reloaded.status, "Half Day")
+		self.assertEqual(reloaded.custom_penalty, 1)

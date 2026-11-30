@@ -109,9 +109,10 @@ def get_data(filters):
 		conditions.append("mr.maintenance_date <= %(to_date)s")
 		values["to_date"] = filters["to_date"]
 
-	where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+	where_clause = ("WHERE " + " AND ".join(conditions)) if conditions else ""
 
-	sql = f"""
+	sql = (
+		"""
 		SELECT
 			a.name AS asset,
 			a.asset_name,
@@ -127,10 +128,13 @@ def get_data(filters):
 			`tabAsset Maintenance Record` mr
 		INNER JOIN
 			`tabAsset` a ON mr.parent = a.name
-		{where_clause}
+		"""
+		+ where_clause
+		+ """
 		ORDER BY
 			mr.maintenance_date DESC, mr.creation DESC
-	"""
+		"""
+	)
 
 	return frappe.db.sql(sql, values, as_dict=1)
 
