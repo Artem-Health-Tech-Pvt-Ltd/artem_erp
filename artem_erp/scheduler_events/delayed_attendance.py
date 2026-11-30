@@ -534,6 +534,10 @@ def process_single_attendance_delayed_checkins(
 			from artem_erp.doc_events.attendance import apply_partial_day_to_attendance
 
 			apply_partial_day_to_attendance(att_doc)
+			# Refresh penalty_val after applying partial-day adjustments
+			if hasattr(att_doc, "custom_penalty"):
+				penalty_val = cint(att_doc.custom_penalty)
+
 		except Exception as err:
 			frappe.log_error(
 				title=f"Delayed Attendance: Partial Day Adjustment Failed for {attendance_name}",

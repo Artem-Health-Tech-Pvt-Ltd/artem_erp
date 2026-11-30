@@ -617,7 +617,10 @@ def process_attendance_penalties(up_to_date=None, from_date=None, **kwargs):
 		# ---------------------------------------------------------
 		if cov_type == "Attendance Request":
 			req_status = "Present"
-			if coverage.get("half_day"):
+			if coverage.get("half_day") and (
+				not coverage.get("half_day_date")
+				or getdate(coverage["half_day_date"]) == getdate(att.attendance_date)
+			):
 				req_status = "Half Day"
 			elif coverage.get("reason") == "Work From Home":
 				req_status = "Work From Home"

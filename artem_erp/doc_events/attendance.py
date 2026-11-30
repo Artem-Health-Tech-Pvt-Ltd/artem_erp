@@ -276,6 +276,9 @@ def apply_partial_day_to_attendance(doc, method=None):
 
 		# Evaluate status based on actual working hours and adjusted requirements
 		actual_wh = flt(doc.working_hours)
+		apply_attendance_penalty = cint(
+			frappe.db.get_single_value("Artem Setting", "apply_attendance_penalty")
+		)
 		if actual_wh > 0:
 			if actual_wh >= adjusted_hours:
 				doc.status = "Present"
@@ -294,8 +297,9 @@ def apply_partial_day_to_attendance(doc, method=None):
 					doc.status = "Absent"
 				else:
 					doc.status = "Half Day"
-				# When adjusted required hours are not met, penalty applies/remains
-				doc.custom_penalty = 1
+				# When adjusted required hours are not met, penalty applies/remains only if setting is enabled
+				if apply_attendance_penalty:
+					doc.custom_penalty = 1
 		elif doc.status == "On Leave":
 			# If 0 working hours, Partial Day leave does not give full-day attendance
 			doc.status = "Absent"
@@ -404,6 +408,8 @@ def clear_partial_day_attendance_for_leave(leave_doc):
 			"Attendance",
 			name,
 			[
+				"employee",
+				"attendance_date",
 				"leave_application",
 				"docstatus",
 				"working_hours",
@@ -460,36 +466,73 @@ def clear_partial_day_attendance_for_leave(leave_doc):
 							clear_values["late_entry"] = 1
 
 				# Re-evaluate status based on unadjusted shift requirements
+				apply_attendance_penalty = cint(
+					frappe.db.get_single_value("Artem Setting", "apply_attendance_penalty")
+				)
+				has_independent_penalty = bool(
+					cint(clear_values.get("late_entry", current_att.get("late_entry")))
+					and cint(current_att.get("custom_penalty"))
+				)
 				normal_shift_hours = get_shift_duration_hours(shift_name)
 				if wh <= 0:
 					clear_values["status"] = "Absent"
-					clear_values["custom_penalty"] = 1
+					if apply_attendance_penalty or has_independent_penalty:
+						clear_values["custom_penalty"] = 1
+					elif "custom_penalty" in current_att:
+						clear_values["custom_penalty"] = 0
 				elif th_absent and wh < th_absent:
 					clear_values["status"] = "Absent"
-					clear_values["custom_penalty"] = 1
+					if apply_attendance_penalty or has_independent_penalty:
+						clear_values["custom_penalty"] = 1
+					elif "custom_penalty" in current_att:
+						clear_values["custom_penalty"] = 0
 				elif th_half and wh < th_half:
 					clear_values["status"] = "Half Day"
-					clear_values["custom_penalty"] = 1
+					if apply_attendance_penalty or has_independent_penalty:
+						clear_values["custom_penalty"] = 1
+					elif "custom_penalty" in current_att:
+						clear_values["custom_penalty"] = 0
 				elif normal_shift_hours and wh < normal_shift_hours:
 					clear_values["status"] = "Half Day"
-					clear_values["custom_penalty"] = 1
+					if apply_attendance_penalty or has_independent_penalty:
+						clear_values["custom_penalty"] = 1
+					elif "custom_penalty" in current_att:
+						clear_values["custom_penalty"] = 0
 				else:
 					clear_values["status"] = "Present"
-					clear_values["custom_penalty"] = 0
+					if not has_independent_penalty:
+						clear_values["custom_penalty"] = 0
 			else:
 				# No shift: fallback to 4.0h half-day / 8.0h present
+				apply_attendance_penalty = cint(
+					frappe.db.get_single_value("Artem Setting", "apply_attendance_penalty")
+				)
+				has_independent_penalty = bool(
+					cint(clear_values.get("late_entry", current_att.get("late_entry")))
+					and cint(current_att.get("custom_penalty"))
+				)
 				if wh <= 0:
 					clear_values["status"] = "Absent"
-					clear_values["custom_penalty"] = 1
+					if apply_attendance_penalty or has_independent_penalty:
+						clear_values["custom_penalty"] = 1
+					elif "custom_penalty" in current_att:
+						clear_values["custom_penalty"] = 0
 				elif wh < 4.0:
 					clear_values["status"] = "Absent"
-					clear_values["custom_penalty"] = 1
+					if apply_attendance_penalty or has_independent_penalty:
+						clear_values["custom_penalty"] = 1
+					elif "custom_penalty" in current_att:
+						clear_values["custom_penalty"] = 0
 				elif wh < 8.0:
 					clear_values["status"] = "Half Day"
-					clear_values["custom_penalty"] = 1
+					if apply_attendance_penalty or has_independent_penalty:
+						clear_values["custom_penalty"] = 1
+					elif "custom_penalty" in current_att:
+						clear_values["custom_penalty"] = 0
 				else:
 					clear_values["status"] = "Present"
-					clear_values["custom_penalty"] = 0
+					if not has_independent_penalty:
+						clear_values["custom_penalty"] = 0
 
 		frappe.db.set_value("Attendance", name, clear_values, update_modified=False)
 

@@ -76,9 +76,66 @@ class TestAttendancePenalty(IntegrationTestCase):
 			cls.class_records.append(("Shift Type", shift_name))
 		cls.shift_name = shift_name
 
-		# Resolve or create test Employee
-		cls.employee = "AHPL0003"
-		cls.company = frappe.db.get_value("Employee", "AHPL0003", "company") or cls.company
+		# Create a dedicated test-owned employee with an isolated naming series
+		emp = frappe.get_doc(
+			{
+				"doctype": "Employee",
+				"naming_series": "TEST-PEN-EMP-.####",
+				"first_name": "_Test Penalty",
+				"last_name": "Employee",
+				"gender": "Female",
+				"date_of_birth": "1995-01-01",
+				"date_of_joining": "2020-01-01",
+				"company": cls.company,
+				"status": "Active",
+				"holiday_list": "Fixed Holiday 2026"
+				if frappe.db.exists("Holiday List", "Fixed Holiday 2026")
+				else None,
+				"person_to_be_contacted": "Emergency Contact",
+				"emergency_phone_number": "1234567890",
+				"relation": "Parent",
+			}
+		)
+		emp.flags.ignore_mandatory = True
+		emp.insert(ignore_permissions=True)
+		cls.employee = emp.name
+		cls.class_records.append(("Employee", emp.name))
+
+		# Backup original Artem Setting values
+		cls.orig_settings = {}
+		if frappe.db.exists("DocType", "Artem Setting"):
+			settings = frappe.get_doc("Artem Setting")
+			cls.orig_settings = {
+				"apply_attendance_penalty": settings.get("apply_attendance_penalty"),
+				"apply_late_entry_penalty": settings.get("apply_late_entry_penalty"),
+				"allowed_late_entries_per_month": settings.get("allowed_late_entries_per_month"),
+			}
+			frappe.db.set_single_value(
+				"Artem Setting",
+				{
+					"apply_attendance_penalty": 1,
+					"apply_late_entry_penalty": 1,
+					"allowed_late_entries_per_month": 2,
+				},
+			)
+			frappe.db.commit()  # nosemgrep
+
+	@classmethod
+	def tearDownClass(cls):
+		# Restore original Artem Setting values
+		if cls.orig_settings and frappe.db.exists("DocType", "Artem Setting"):
+			frappe.db.set_single_value("Artem Setting", cls.orig_settings)
+			frappe.db.commit()  # nosemgrep
+
+		# Cleanup class level records
+		for doctype, name in reversed(cls.class_records):
+			try:
+				if frappe.db.exists(doctype, name):
+					frappe.delete_doc(doctype, name, force=1, ignore_permissions=True)
+			except Exception:
+				pass
+		frappe.db.commit()  # nosemgrep
+		super().tearDownClass()
 
 	def setUp(self):
 		self.cleanup_records = []
