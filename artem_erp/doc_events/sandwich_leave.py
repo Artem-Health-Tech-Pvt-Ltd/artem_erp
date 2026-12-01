@@ -168,6 +168,41 @@ def get_relevant_prior_leave(employee: str, from_date, current_name: str | None 
 	return prior_leaves[0] if prior_leaves else None
 
 
+def get_relevant_subsequent_leave(employee: str, to_date, current_name: str | None = None) -> dict | None:
+	"""
+	Find the closest succeeding non-rejected, non-cancelled regular leave application.
+	"""
+	to_date = getdate(to_date)
+	filters = {
+		"employee": employee,
+		"docstatus": ["!=", 2],
+		"status": ["!=", "Rejected"],
+		"custom_is_sandwich_leave": 0,
+		"from_date": [">", to_date],
+	}
+	if current_name:
+		filters["name"] = ["!=", current_name]
+
+	subsequent_leaves = frappe.get_all(
+		"Leave Application",
+		filters=filters,
+		fields=[
+			"name",
+			"from_date",
+			"to_date",
+			"leave_type",
+			"docstatus",
+			"status",
+			"total_leave_days",
+			"half_day",
+			"custom_is_partial_day_leave",
+		],
+		order_by="from_date asc, to_date asc",
+		limit=1,
+	)
+	return subsequent_leaves[0] if subsequent_leaves else None
+
+
 def get_all_holiday_dates_for_employee(employee: str, start_date, end_date) -> set:
 	"""
 	Return a set of date objects representing all holidays and weekly offs
@@ -175,6 +210,132 @@ def get_all_holiday_dates_for_employee(employee: str, start_date, end_date) -> s
 	"""
 	holidays = get_holidays_for_employee(employee, start_date, end_date, raise_exception=False) or []
 	return {getdate(h.get("holiday_date")) for h in holidays if h.get("holiday_date")}
+
+
+def get_paired_sandwich_resolution(
+	other_leave_name: str | None,
+	current_name: str | None,
+	intervening_dates: list | None = None,
+) -> tuple[bool, bool]:
+	"""
+	Check whether the paired leave application has already confirmed or exempted
+	this specific sandwich condition.
+	Returns (is_confirmed_by_pair, is_exempted_by_pair).
+	"""
+	if not other_leave_name or not frappe.db.exists("Leave Application", other_leave_name):
+		return False, False
+
+	other = frappe.db.get_value(
+		"Leave Application",
+		other_leave_name,
+		[
+			"custom_sandwich_rule_confirmed",
+			"custom_apply_sandwich_exemption",
+			"custom_prior_leave_application",
+			"custom_sandwich_details",
+		],
+		as_dict=True,
+	)
+	if not other:
+		return False, False
+
+	other_confirmed = bool(cint(other.get("custom_sandwich_rule_confirmed")))
+	other_exemption = bool(cint(other.get("custom_apply_sandwich_exemption")))
+	if not (other_confirmed or other_exemption):
+		return False, False
+
+	details = {}
+	if other.get("custom_sandwich_details"):
+		try:
+			details = json.loads(other.get("custom_sandwich_details")) or {}
+		except Exception:
+			details = {}
+
+	target_doc = (
+		details.get("prior_leave")
+		or details.get("subsequent_leave")
+		or other.get("custom_prior_leave_application")
+	)
+	if target_doc:
+		matches_pair = bool(current_name and target_doc == current_name)
+	elif intervening_dates and details.get("intervening_dates"):
+		target_dates = {str(getdate(d)) for d in intervening_dates}
+		other_dates = {str(getdate(d)) for d in details.get("intervening_dates", [])}
+		matches_pair = bool(target_dates and target_dates == other_dates)
+	else:
+		matches_pair = False
+
+	if not matches_pair:
+		return False, False
+
+	return other_confirmed, other_exemption
+
+
+def _get_uncovered_intervening_holidays(
+	employee: str,
+	paired_leave: dict | None,
+	current_leave_type: str,
+	gap_start,
+	gap_end,
+) -> list:
+	"""
+	Return uncovered intervening holiday dates between two leave applications
+	if every day in [gap_start, gap_end] is a holiday/weekly off and neither
+	application is half-day, partial-day, or optional holiday.
+	"""
+	if not paired_leave:
+		return []
+
+	paired_half_day = cint(paired_leave.get("half_day"))
+	paired_is_partial = cint(paired_leave.get("custom_is_partial_day_leave"))
+	if not paired_is_partial and paired_leave.get("leave_type"):
+		paired_is_partial = cint(
+			frappe.db.get_value("Leave Type", paired_leave.get("leave_type"), "custom_is_partial_day")
+		)
+	if paired_half_day or paired_is_partial:
+		return []
+
+	is_paired_optional = bool(frappe.db.get_value("Leave Type", paired_leave.leave_type, "is_optional_leave"))
+	is_current_optional = bool(frappe.db.get_value("Leave Type", current_leave_type, "is_optional_leave"))
+	if is_paired_optional or is_current_optional:
+		return []
+
+	gap_start = getdate(gap_start)
+	gap_end = getdate(gap_end)
+	if gap_start > gap_end:
+		return []
+
+	intervening_dates = []
+	curr = gap_start
+	while curr <= gap_end:
+		intervening_dates.append(curr)
+		curr = add_days(curr, 1)
+
+	employee_holidays = get_all_holiday_dates_for_employee(
+		employee, intervening_dates[0], intervening_dates[-1]
+	)
+	if not all(d in employee_holidays for d in intervening_dates):
+		return []
+
+	existing = frappe.get_all(
+		"Leave Application",
+		filters={
+			"employee": employee,
+			"docstatus": ["!=", 2],
+			"status": ["!=", "Rejected"],
+			"from_date": ["<=", intervening_dates[-1]],
+			"to_date": [">=", intervening_dates[0]],
+		},
+		fields=["from_date", "to_date", "name"],
+	)
+	covered_dates = set()
+	for ex in existing:
+		d = getdate(ex.from_date)
+		while d <= getdate(ex.to_date):
+			covered_dates.add(d)
+			d = add_days(d, 1)
+
+	return [d for d in intervening_dates if d not in covered_dates]
 
 
 @frappe.whitelist()
@@ -241,61 +402,23 @@ def check_sandwich_condition(
 		return {"sandwich_detected": False}
 
 	from_date = getdate(from_date)
+	to_date = getdate(to_date or from_date)
+
+	# 1. Check Prior Leave Sandwich Condition (Current leave is the succeeding leave)
 	prior_leave = get_relevant_prior_leave(employee, from_date, current_name=target_name)
+	remaining_prior_dates = (
+		_get_uncovered_intervening_holidays(
+			employee,
+			prior_leave,
+			leave_type,
+			add_days(getdate(prior_leave.to_date), 1),
+			add_days(from_date, -1),
+		)
+		if prior_leave
+		else []
+	)
 
-	# 1. Check Prior Leave Sandwich Condition
-	is_prior_sandwich = False
-	remaining_sandwich_dates = []
-
-	if prior_leave:
-		prior_half_day = cint(prior_leave.get("half_day"))
-		prior_is_partial = cint(prior_leave.get("custom_is_partial_day_leave"))
-		if not prior_is_partial and prior_leave.get("leave_type"):
-			prior_is_partial = cint(
-				frappe.db.get_value("Leave Type", prior_leave.get("leave_type"), "custom_is_partial_day")
-			)
-
-		if not (prior_half_day or prior_is_partial):
-			is_prior_optional = bool(
-				frappe.db.get_value("Leave Type", prior_leave.leave_type, "is_optional_leave")
-			)
-			is_current_optional = bool(frappe.db.get_value("Leave Type", leave_type, "is_optional_leave"))
-			if not (is_prior_optional or is_current_optional):
-				prior_to_date = getdate(prior_leave.to_date)
-				intervening_dates = []
-				curr = add_days(prior_to_date, 1)
-				while curr < from_date:
-					intervening_dates.append(curr)
-					curr = add_days(curr, 1)
-
-				if intervening_dates:
-					employee_holidays = get_all_holiday_dates_for_employee(
-						employee, intervening_dates[0], intervening_dates[-1]
-					)
-					if all(d in employee_holidays for d in intervening_dates):
-						existing = frappe.get_all(
-							"Leave Application",
-							filters={
-								"employee": employee,
-								"docstatus": ["!=", 2],
-								"status": ["!=", "Rejected"],
-								"from_date": ["<=", intervening_dates[-1]],
-								"to_date": [">=", intervening_dates[0]],
-							},
-							fields=["from_date", "to_date", "name"],
-						)
-						covered_dates = set()
-						for ex in existing:
-							d = getdate(ex.from_date)
-							while d <= getdate(ex.to_date):
-								covered_dates.add(d)
-								d = add_days(d, 1)
-
-						remaining_sandwich_dates = [d for d in intervening_dates if d not in covered_dates]
-						if remaining_sandwich_dates:
-							is_prior_sandwich = True
-
-	if is_prior_sandwich:
+	if remaining_prior_dates:
 		# Calculate exemption allowance
 		year_start, year_end = get_leave_year_for_employee(employee, from_date)
 		max_exemptions = settings.get("maximum_employee_exemptions") or 0
@@ -303,18 +426,24 @@ def check_sandwich_condition(
 			employee, year_start, year_end, exclude_name=target_name
 		)
 		remaining_exemptions = max(0, max_exemptions - consumed_exemptions)
+		paired_confirmed, paired_exemption = get_paired_sandwich_resolution(
+			prior_leave.name, target_name, remaining_prior_dates
+		)
 
 		return {
 			"sandwich_detected": True,
 			"is_single_application_holiday": False,
+			"is_reverse_sandwich": False,
 			"prior_leave": prior_leave.name,
 			"prior_leave_status": prior_leave.status,
 			"prior_leave_docstatus": prior_leave.docstatus,
 			"prior_leave_type": prior_leave.leave_type,
 			"prior_from_date": str(prior_leave.from_date),
 			"prior_to_date": str(prior_leave.to_date),
-			"intervening_dates": [str(d) for d in remaining_sandwich_dates],
-			"intervening_days_count": len(remaining_sandwich_dates),
+			"paired_leave_confirmed": paired_confirmed,
+			"paired_leave_exemption": paired_exemption,
+			"intervening_dates": [str(d) for d in remaining_prior_dates],
+			"intervening_days_count": len(remaining_prior_dates),
 			"exemptions_allowed": max_exemptions,
 			"exemptions_consumed": consumed_exemptions,
 			"exemptions_remaining": remaining_exemptions,
@@ -322,8 +451,54 @@ def check_sandwich_condition(
 			"leave_year_end": str(year_end),
 		}
 
-	# 2. Check Single Application Include Holidays Sandwich Condition
-	to_date = getdate(to_date or from_date)
+	# 2. Check Subsequent Leave Sandwich Condition (Current leave is the preceding leave)
+	subsequent_leave = get_relevant_subsequent_leave(employee, to_date, current_name=target_name)
+	remaining_subsequent_dates = (
+		_get_uncovered_intervening_holidays(
+			employee,
+			subsequent_leave,
+			leave_type,
+			add_days(to_date, 1),
+			add_days(getdate(subsequent_leave.from_date), -1),
+		)
+		if subsequent_leave
+		else []
+	)
+
+	if remaining_subsequent_dates:
+		# Calculate exemption allowance
+		year_start, year_end = get_leave_year_for_employee(employee, from_date)
+		max_exemptions = settings.get("maximum_employee_exemptions") or 0
+		consumed_exemptions = get_sandwich_exemptions_consumed(
+			employee, year_start, year_end, exclude_name=target_name
+		)
+		remaining_exemptions = max(0, max_exemptions - consumed_exemptions)
+		paired_confirmed, paired_exemption = get_paired_sandwich_resolution(
+			subsequent_leave.name, target_name, remaining_subsequent_dates
+		)
+
+		return {
+			"sandwich_detected": True,
+			"is_single_application_holiday": False,
+			"is_reverse_sandwich": True,
+			"subsequent_leave": subsequent_leave.name,
+			"subsequent_leave_status": subsequent_leave.status,
+			"subsequent_leave_docstatus": subsequent_leave.docstatus,
+			"subsequent_leave_type": subsequent_leave.leave_type,
+			"subsequent_from_date": str(subsequent_leave.from_date),
+			"subsequent_to_date": str(subsequent_leave.to_date),
+			"paired_leave_confirmed": paired_confirmed,
+			"paired_leave_exemption": paired_exemption,
+			"intervening_dates": [str(d) for d in remaining_subsequent_dates],
+			"intervening_days_count": len(remaining_subsequent_dates),
+			"exemptions_allowed": max_exemptions,
+			"exemptions_consumed": consumed_exemptions,
+			"exemptions_remaining": remaining_exemptions,
+			"leave_year_start": str(year_start),
+			"leave_year_end": str(year_end),
+		}
+
+	# 3. Check Single Application Include Holidays Sandwich Condition
 	include_holiday = cint(frappe.db.get_value("Leave Type", leave_type, "include_holiday"))
 	if include_holiday:
 		holidays = get_all_holiday_dates_for_employee(employee, from_date, to_date)
@@ -389,16 +564,33 @@ def validate_sandwich_leave_on_save(doc):
 
 	if res.get("sandwich_detected"):
 		doc.custom_sandwich_detected = 1
-		doc.custom_prior_leave_application = (
-			res.get("prior_leave") if not res.get("is_single_application_holiday") else None
-		)
+		if not res.get("is_single_application_holiday"):
+			doc.custom_prior_leave_application = res.get("prior_leave") or res.get("subsequent_leave")
+		else:
+			doc.custom_prior_leave_application = None
+
 		doc.custom_sandwich_details = json.dumps(
 			{
 				"is_single_application_holiday": bool(res.get("is_single_application_holiday")),
+				"is_reverse_sandwich": bool(res.get("is_reverse_sandwich")),
 				"prior_leave": res.get("prior_leave"),
+				"subsequent_leave": res.get("subsequent_leave"),
 				"intervening_dates": res.get("intervening_dates"),
 				"days_count": res.get("intervening_days_count"),
 			}
+		)
+
+		paired_confirmed = bool(res.get("paired_leave_confirmed"))
+		paired_exemption = bool(res.get("paired_leave_exemption"))
+		is_approving = (
+			doc.docstatus == 1
+			or doc.status == "Approved"
+			or getattr(doc, "workflow_state", None) == "Approved"
+		)
+		is_rejecting = (
+			doc.docstatus == 2
+			or doc.status == "Rejected"
+			or getattr(doc, "workflow_state", None) in ("Rejected", "Cancelled")
 		)
 
 		# Validate exemption quota if employee chose to apply exemption
@@ -414,7 +606,18 @@ def validate_sandwich_leave_on_save(doc):
 					),
 					title=_("Sandwich Leave Exemption Limit Exceeded"),
 				)
+		elif paired_exemption:
+			# The paired application already applied an exemption for this sandwich event;
+			# do not set custom_apply_sandwich_exemption here so quota is not double-counted.
+			return
+		elif paired_confirmed:
+			doc.custom_sandwich_rule_confirmed = 1
 		elif not doc.custom_sandwich_rule_confirmed:
+			if is_rejecting:
+				return
+			if is_approving:
+				doc.custom_sandwich_rule_confirmed = 1
+				return
 			if res.get("is_single_application_holiday"):
 				if res.get("exemptions_remaining", 0) <= 0:
 					return
@@ -445,7 +648,8 @@ def validate_sandwich_leave_on_save(doc):
 			else:
 				from frappe.utils import get_link_to_form
 
-				prior_link = get_link_to_form("Leave Application", res.get("prior_leave"))
+				other_leave = res.get("prior_leave") or res.get("subsequent_leave")
+				other_link = get_link_to_form("Leave Application", other_leave)
 				dates_str = ", ".join(formatdate(d) for d in res.get("intervening_dates", []))
 				days_count = res.get("intervening_days_count")
 				rem = res.get("exemptions_remaining", 0)
@@ -462,14 +666,25 @@ def validate_sandwich_leave_on_save(doc):
 							"<br><span style='color: #dc3545;'>All <b>{0}</b> sandwich leave exemptions have been consumed for this leave year.</span>"
 						).format(allowed)
 
-				frappe.throw(
-					_(
+				if res.get("is_reverse_sandwich"):
+					msg_template = _(
+						"Sandwich Leave condition detected:<br>"
+						"Intervening non-working days ({0} day(s): <b>{1}</b>) fall between this application and later leave application {2}.<br>"
+						"Under Sandwich Leave policy, these intervening days will be automatically deducted as leave upon manager approval.{3}<br><br>"
+						"To confirm and proceed, please check <b>Sandwich Leave Confirmed</b> under the <b>Sandwich Leave Details</b> section of this form.<br>"
+						"(Alternatively, check <b>Apply Sandwich Exemption</b> if you wish to use an exemption)."
+					)
+				else:
+					msg_template = _(
 						"Sandwich Leave condition detected:<br>"
 						"Intervening non-working days ({0} day(s): <b>{1}</b>) fall between earlier leave application {2} and this application.<br>"
 						"Under Sandwich Leave policy, these intervening days will be automatically deducted as leave upon manager approval.{3}<br><br>"
 						"To confirm and proceed, please check <b>Sandwich Leave Confirmed</b> under the <b>Sandwich Leave Details</b> section of this form.<br>"
 						"(Alternatively, check <b>Apply Sandwich Exemption</b> if you wish to use an exemption)."
-					).format(days_count, dates_str, prior_link, exemption_note),
+					)
+
+				frappe.throw(
+					msg_template.format(days_count, dates_str, other_link, exemption_note),
 					title=_("Sandwich Leave Confirmation Required"),
 				)
 	else:
@@ -641,6 +856,8 @@ def generate_sandwich_leave_records(doc):
 	"""
 	Stage 2: After manager approves (on_submit), generate auto-approved Sandwich Leave records
 	distributed across Leave Types based on effective balances.
+	Supports both regular order (earlier leave approved first, current leave is succeeding)
+	and reverse order (later leave approved first, current leave is preceding).
 	"""
 	if doc.custom_is_sandwich_leave or doc.custom_system_generated:
 		return
@@ -675,18 +892,51 @@ def generate_sandwich_leave_records(doc):
 	if not cond or not cond.get("sandwich_detected") or cond.get("is_single_application_holiday"):
 		return
 
-	prior_leave = get_relevant_prior_leave(doc.employee, doc.from_date, current_name=doc.name)
-	if not prior_leave or prior_leave.docstatus != 1 or prior_leave.status != "Approved":
+	if cond.get("paired_leave_exemption"):
+		frappe.msgprint(
+			_(
+				"Sandwich Leave generation skipped for Leave Application {0} due to Employee Exemption."
+			).format(doc.name),
+			alert=True,
+		)
 		return
 
-	prior_half_day = cint(prior_leave.get("half_day"))
-	prior_is_partial = cint(prior_leave.get("custom_is_partial_day_leave"))
-	if not prior_is_partial and prior_leave.get("leave_type"):
-		prior_is_partial = cint(
-			frappe.db.get_value("Leave Type", prior_leave.get("leave_type"), "custom_is_partial_day")
-		)
-	if prior_half_day or prior_is_partial:
-		return
+	is_reverse = bool(cond.get("is_reverse_sandwich"))
+
+	if is_reverse:
+		succeeding_leave = get_relevant_subsequent_leave(doc.employee, doc.to_date, current_name=doc.name)
+		if not succeeding_leave or succeeding_leave.docstatus != 1 or succeeding_leave.status != "Approved":
+			return
+
+		succ_half_day = cint(succeeding_leave.get("half_day"))
+		succ_is_partial = cint(succeeding_leave.get("custom_is_partial_day_leave"))
+		if not succ_is_partial and succeeding_leave.get("leave_type"):
+			succ_is_partial = cint(
+				frappe.db.get_value("Leave Type", succeeding_leave.get("leave_type"), "custom_is_partial_day")
+			)
+		if succ_half_day or succ_is_partial:
+			return
+
+		prior_leave_ref = succeeding_leave.name
+		desc_earlier = doc.name
+		desc_later = succeeding_leave.name
+	else:
+		prior_leave = get_relevant_prior_leave(doc.employee, doc.from_date, current_name=doc.name)
+		if not prior_leave or prior_leave.docstatus != 1 or prior_leave.status != "Approved":
+			return
+
+		prior_half_day = cint(prior_leave.get("half_day"))
+		prior_is_partial = cint(prior_leave.get("custom_is_partial_day_leave"))
+		if not prior_is_partial and prior_leave.get("leave_type"):
+			prior_is_partial = cint(
+				frappe.db.get_value("Leave Type", prior_leave.get("leave_type"), "custom_is_partial_day")
+			)
+		if prior_half_day or prior_is_partial:
+			return
+
+		prior_leave_ref = prior_leave.name
+		desc_earlier = prior_leave.name
+		desc_later = doc.name
 
 	intervening_dates = [getdate(d) for d in cond.get("intervening_dates", [])]
 	if not intervening_dates:
@@ -804,10 +1054,10 @@ def generate_sandwich_leave_records(doc):
 		sandwich_doc.custom_system_generated = 1
 		sandwich_doc.custom_is_sandwich_leave = 1
 		sandwich_doc.custom_parent_leave_application = doc.name
-		sandwich_doc.custom_prior_leave_application = prior_leave.name
+		sandwich_doc.custom_prior_leave_application = prior_leave_ref
 		sandwich_doc.description = _(
 			"Auto-generated Sandwich Leave for intervening weekly off/holiday between {0} and {1}."
-		).format(prior_leave.name, doc.name)
+		).format(desc_earlier, desc_later)
 
 		sandwich_doc.flags.ignore_permissions = True
 		sandwich_doc.flags.is_sandwich_leave = True
@@ -918,4 +1168,23 @@ def cancel_sandwich_leave_records(doc):
 		frappe.msgprint(
 			_("Associated Sandwich Leave record(s) cancelled: {0}").format(", ".join(cancelled_records)),
 			alert=True,
+		)
+
+	# Clear back-links on paired regular leave applications so Frappe's cancel link check doesn't block
+	paired_regular = frappe.get_all(
+		"Leave Application",
+		filters={
+			"custom_is_sandwich_leave": 0,
+			"custom_prior_leave_application": doc.name,
+			"docstatus": ["!=", 2],
+		},
+		pluck="name",
+	)
+	for reg_name in paired_regular:
+		frappe.db.set_value(
+			"Leave Application",
+			reg_name,
+			"custom_prior_leave_application",
+			None,
+			update_modified=False,
 		)
