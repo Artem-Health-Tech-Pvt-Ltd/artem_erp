@@ -42,12 +42,16 @@ class TestDelayedAttendance(IntegrationTestCase):
 		# 3. Dynamically resolve or create Employee
 		cls.employee = cls.get_or_create_test_employee()
 
-		# Set test dates
-		cls.test_date_1 = "2026-06-15"
-		cls.test_date_2 = "2026-06-16"
-		cls.test_date_3 = "2026-06-17"
-		cls.test_date_4 = "2026-06-18"
-		cls.test_date_5 = "2026-06-19"
+		# Set test dates (all weekdays Monday to Friday to avoid weekend/holiday interference)
+		cls.test_date_1 = "2026-06-15"  # Mon
+		cls.test_date_2 = "2026-06-16"  # Tue
+		cls.test_date_3 = "2026-06-17"  # Wed
+		cls.test_date_4 = "2026-06-18"  # Thu
+		cls.test_date_5 = "2026-06-19"  # Fri
+		cls.test_date_6 = "2026-06-22"  # Mon
+		cls.test_date_7 = "2026-06-23"  # Tue
+		cls.test_date_8 = "2026-06-24"  # Wed
+		cls.test_date_9 = "2026-06-25"  # Thu
 
 	@classmethod
 	def get_or_create_test_company(cls) -> str:
@@ -129,6 +133,9 @@ class TestDelayedAttendance(IntegrationTestCase):
 				"company": cls.company,
 				"status": "Active",
 				"default_shift": cls.shift_name,
+				"holiday_list": "Fixed Holiday 2026"
+				if frappe.db.exists("Holiday List", "Fixed Holiday 2026")
+				else frappe.db.get_value("Holiday List", {}, "name"),
 				"person_to_be_contacted": "Emergency Contact",
 				"emergency_phone_number": "9999999999",
 				"relation": "Other",
@@ -138,6 +145,41 @@ class TestDelayedAttendance(IntegrationTestCase):
 		emp.flags.ignore_mandatory = True
 		emp.insert(ignore_permissions=True, ignore_mandatory=True)
 		cls.class_records.append(("Employee", emp.name))
+
+		# Assign Holiday List if Holiday List Assignment doctype is used in HRMS
+		holiday_list = emp.holiday_list or frappe.db.get_value("Holiday List", {}, "name")
+		if holiday_list and frappe.db.exists("DocType", "Holiday List Assignment"):
+			if not frappe.db.exists("Holiday List Assignment", {"assigned_to": emp.name, "docstatus": 1}):
+				hl_from_date = frappe.db.get_value("Holiday List", holiday_list, "from_date") or "2026-01-01"
+				hla = frappe.get_doc(
+					{
+						"doctype": "Holiday List Assignment",
+						"assigned_to": emp.name,
+						"holiday_list": holiday_list,
+						"from_date": hl_from_date,
+						"docstatus": 1,
+					}
+				)
+				hla.insert(ignore_permissions=True)
+				cls.class_records.append(("Holiday List Assignment", hla.name))
+
+		# Assign Holiday List if Holiday List Assignment doctype is used in HRMS
+		holiday_list = emp.holiday_list or frappe.db.get_value("Holiday List", {}, "name")
+		if holiday_list and frappe.db.exists("DocType", "Holiday List Assignment"):
+			if not frappe.db.exists("Holiday List Assignment", {"assigned_to": emp.name, "docstatus": 1}):
+				hl_from_date = frappe.db.get_value("Holiday List", holiday_list, "from_date") or "2026-01-01"
+				hla = frappe.get_doc(
+					{
+						"doctype": "Holiday List Assignment",
+						"assigned_to": emp.name,
+						"holiday_list": holiday_list,
+						"from_date": hl_from_date,
+						"docstatus": 1,
+					}
+				)
+				hla.insert(ignore_permissions=True)
+				cls.class_records.append(("Holiday List Assignment", hla.name))
+
 		return emp.name
 
 	@classmethod
@@ -182,6 +224,10 @@ class TestDelayedAttendance(IntegrationTestCase):
 				self.test_date_3,
 				self.test_date_4,
 				self.test_date_5,
+				self.test_date_6,
+				self.test_date_7,
+				self.test_date_8,
+				self.test_date_9,
 			]
 		)
 
@@ -199,6 +245,10 @@ class TestDelayedAttendance(IntegrationTestCase):
 				self.test_date_3,
 				self.test_date_4,
 				self.test_date_5,
+				self.test_date_6,
+				self.test_date_7,
+				self.test_date_8,
+				self.test_date_9,
 			]
 		)
 		frappe.db.commit()  # nosemgrep
@@ -466,3 +516,225 @@ class TestDelayedAttendance(IntegrationTestCase):
 		self.assertEqual(res["working_hours"], 9.0)
 		self.assertEqual(res["late_entry"], 0)
 		self.assertEqual(res["early_exit"], 0)
+
+	def test_delayed_checkin_with_approved_attendance_request(self):
+		"""
+		Scenario: Employee has an approved Attendance Request (e.g. Work From Home).
+		Attendance was initially Absent. Delayed checkin exists.
+		The scheduler must give priority to the approved Attendance Request,
+		set status to 'Work From Home', link attendance_request, and clear penalty.
+		"""
+		test_date = self.test_date_6
+
+		att = frappe.get_doc(
+			{
+				"doctype": "Attendance",
+				"employee": self.employee,
+				"attendance_date": test_date,
+				"status": "Absent",
+				"shift": self.shift_name,
+				"working_hours": 0.0,
+				"custom_penalty": 1,
+			}
+		).insert(ignore_permissions=True)
+		att.submit()
+		self.cleanup_records.append(("Attendance", att.name))
+
+		# Create approved Attendance Request
+		att_req = frappe.get_doc(
+			{
+				"doctype": "Attendance Request",
+				"employee": self.employee,
+				"from_date": test_date,
+				"to_date": test_date,
+				"reason": "Work From Home",
+				"shift": self.shift_name,
+				"company": self.company,
+				"docstatus": 1,
+			}
+		)
+		att_req.flags.ignore_validate = True
+		att_req.flags.ignore_mandatory = True
+		att_req.insert(ignore_permissions=True)
+		self.cleanup_records.append(("Attendance Request", att_req.name))
+
+		# Delayed checkin
+		self.create_checkin(
+			time=f"{test_date} 10:00:00",
+			shift=self.shift_name,
+			shift_start=f"{test_date} 09:00:00",
+			shift_end=f"{test_date} 18:00:00",
+			skip_auto_attendance=1,
+		)
+
+		result = process_delayed_employee_checkins()
+		self.assertTrue(result["success"])
+		self.assertIn(att.name, result["updated_attendances"])
+
+		updated_att = frappe.get_doc("Attendance", att.name)
+		self.assertEqual(updated_att.status, "Work From Home")
+		self.assertEqual(updated_att.attendance_request, att_req.name)
+		self.assertEqual(getattr(updated_att, "custom_penalty", 0), 0)
+
+	def test_delayed_checkin_with_approved_full_day_leave(self):
+		"""
+		Scenario: Employee has an approved Full-Day Leave Application.
+		Attendance was initially Absent. Delayed checkin exists.
+		The scheduler must give highest priority to the approved Leave Application,
+		set status to 'On Leave', link leave_application and leave_type, and clear penalty.
+		"""
+		test_date = self.test_date_7
+
+		leave_type = frappe.db.get_value("Leave Type", {}, "name") or "Casual Leave"
+
+		att = frappe.get_doc(
+			{
+				"doctype": "Attendance",
+				"employee": self.employee,
+				"attendance_date": test_date,
+				"status": "Absent",
+				"shift": self.shift_name,
+				"working_hours": 0.0,
+				"custom_penalty": 1,
+			}
+		).insert(ignore_permissions=True)
+		att.submit()
+		self.cleanup_records.append(("Attendance", att.name))
+
+		# Create approved Leave Application
+		leave_app = frappe.get_doc(
+			{
+				"doctype": "Leave Application",
+				"employee": self.employee,
+				"leave_type": leave_type,
+				"from_date": test_date,
+				"to_date": test_date,
+				"status": "Approved",
+				"docstatus": 1,
+				"half_day": 0,
+				"total_leave_days": 1,
+				"company": self.company,
+			}
+		)
+		leave_app.flags.ignore_validate = True
+		leave_app.flags.ignore_mandatory = True
+		leave_app.insert(ignore_permissions=True)
+		self.cleanup_records.append(("Leave Application", leave_app.name))
+
+		# Delayed checkin
+		self.create_checkin(
+			time=f"{test_date} 09:30:00",
+			shift=self.shift_name,
+			shift_start=f"{test_date} 09:00:00",
+			shift_end=f"{test_date} 18:00:00",
+			skip_auto_attendance=1,
+		)
+
+		result = process_delayed_employee_checkins()
+		self.assertTrue(result["success"])
+		self.assertIn(att.name, result["updated_attendances"])
+
+		updated_att = frappe.get_doc("Attendance", att.name)
+		self.assertEqual(updated_att.status, "On Leave")
+		self.assertEqual(updated_att.leave_application, leave_app.name)
+		self.assertEqual(getattr(updated_att, "custom_penalty", 0), 0)
+
+	def test_offshift_checkins_ignored(self):
+		"""
+		Scenario: Employee has check-in marked offshift = 1.
+		Delayed attendance processing must ignore off-shift check-ins
+		and NOT update the attendance with off-shift checkins.
+		"""
+		test_date = self.test_date_8
+
+		att = frappe.get_doc(
+			{
+				"doctype": "Attendance",
+				"employee": self.employee,
+				"attendance_date": test_date,
+				"status": "Absent",
+				"shift": self.shift_name,
+				"working_hours": 0.0,
+			}
+		).insert(ignore_permissions=True)
+		att.submit()
+		self.cleanup_records.append(("Attendance", att.name))
+
+		# Checkin marked as offshift = 1
+		self.create_checkin(
+			time=f"{test_date} 22:00:00",
+			shift=self.shift_name,
+			offshift=1,
+			skip_auto_attendance=1,
+		)
+
+		result = process_delayed_employee_checkins()
+		self.assertTrue(result["success"])
+		self.assertNotIn(att.name, result["updated_attendances"])
+
+		# Attendance remains Absent and working hours 0
+		att_reloaded = frappe.get_doc("Attendance", att.name)
+		self.assertEqual(att_reloaded.status, "Absent")
+		self.assertEqual(att_reloaded.working_hours, 0.0)
+
+	def test_unassigned_shift_checkin_ignored(self):
+		"""
+		Scenario: Check-in has a shift that is NOT assigned to the employee
+		via Shift Assignment (or default shift).
+		The check-in must be ignored and not update the attendance.
+		"""
+		test_date = self.test_date_9
+
+		# Create an alternate shift type not assigned to employee
+		other_shift = frappe.get_doc(
+			{
+				"doctype": "Shift Type",
+				"name": f"_Test Unassigned Shift {nowdate()}",
+				"start_time": "14:00:00",
+				"end_time": "22:00:00",
+			}
+		)
+		other_shift.flags.ignore_mandatory = True
+		other_shift.insert(ignore_permissions=True)
+		self.cleanup_records.append(("Shift Type", other_shift.name))
+
+		att = frappe.get_doc(
+			{
+				"doctype": "Attendance",
+				"employee": self.employee,
+				"attendance_date": test_date,
+				"status": "Absent",
+				"shift": self.shift_name,
+				"working_hours": 0.0,
+			}
+		).insert(ignore_permissions=True)
+		att.submit()
+		self.cleanup_records.append(("Attendance", att.name))
+
+		# Check-in belonging to the unassigned shift
+		ck = self.create_checkin(
+			time=f"{test_date} 14:00:00",
+			shift=other_shift.name,
+			shift_start=f"{test_date} 14:00:00",
+			shift_end=f"{test_date} 22:00:00",
+			offshift=0,
+			skip_auto_attendance=1,
+		)
+		frappe.db.set_value(
+			"Employee Checkin",
+			ck.name,
+			{
+				"shift": other_shift.name,
+				"shift_start": f"{test_date} 14:00:00",
+				"shift_end": f"{test_date} 22:00:00",
+				"offshift": 0,
+			},
+			update_modified=False,
+		)
+
+		result = process_delayed_employee_checkins()
+		self.assertTrue(result["success"])
+		self.assertNotIn(att.name, result["updated_attendances"])
+
+		att_reloaded = frappe.get_doc("Attendance", att.name)
+		self.assertEqual(att_reloaded.status, "Absent")

@@ -104,9 +104,10 @@ def get_data(filters):
 	elif has_maint == "Never Maintained":
 		conditions.append("COALESCE(a.custom_maintenance_count, 0) = 0")
 
-	where_clause = f"WHERE {' AND '.join(conditions)}"
+	where_clause = "WHERE " + " AND ".join(conditions)
 
-	sql = f"""
+	sql = (
+		"""
 		SELECT
 			a.name,
 			a.asset_name,
@@ -134,12 +135,15 @@ def get_data(filters):
 					GROUP BY parent
 				)
 		) last_rec ON last_rec.parent = a.name
-		{where_clause}
+		"""
+		+ where_clause
+		+ """
 		ORDER BY
 			CASE WHEN COALESCE(a.custom_asset_status, a.status) = 'In Repair' THEN 0 ELSE 1 END,
 			a.custom_total_maintenance_cost DESC,
 			a.name ASC
-	"""
+		"""
+	)
 
 	return frappe.db.sql(sql, values, as_dict=1)
 

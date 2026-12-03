@@ -188,7 +188,7 @@ CUSTOM_FIELDS = {
 			"fieldname": "custom_partial_day_section",
 			"fieldtype": "Section Break",
 			"label": "Partial Day Details",
-			"insert_after": "custom_half_day_type",
+			"insert_after": "leave_balance",
 			"depends_on": "eval:doc.custom_is_partial_day_leave",
 			"system_generated": 0,
 		},

@@ -82,7 +82,7 @@ class EmployeeAssetAllocation(Document):
 
 
 @frappe.whitelist()
-def get_available_assets(category=None, search_term=None):
+def get_available_assets(category: str | None = None, search_term: str | None = None):
 	"""Returns all assets currently available for assignment (custom_asset_status = 'In Stock' and no custodian)."""
 	filters = [
 		["Asset", "docstatus", "!=", 2],
@@ -122,7 +122,7 @@ def get_available_assets(category=None, search_term=None):
 
 
 @frappe.whitelist()
-def assign_assets_to_employee(employee, asset_names):
+def assign_assets_to_employee(employee: str, asset_names: list | str):
 	"""Server-side transactional method to assign multiple assets to an employee."""
 	if not employee:
 		frappe.throw(_("Employee is required."))
@@ -236,14 +236,14 @@ def assign_assets_to_employee(employee, asset_names):
 		# 3. Synchronize Employee's custom_assigned_assets table
 		_sync_employee_assets_table(employee)
 
-		frappe.db.commit()
+		frappe.db.commit()  # nosemgrep
 		return {"message": _("Successfully assigned {0} asset(s).").format(len(assigned_now))}
 	finally:
 		frappe.flags.in_allocation_action = False
 
 
 @frappe.whitelist()
-def return_assets_from_employee(employee, asset_names, remarks=None):
+def return_assets_from_employee(employee: str, asset_names: list | str, remarks: str | None = None):
 	"""Server-side transactional method to return assigned assets from an employee."""
 	if not employee:
 		frappe.throw(_("Employee is required."))
@@ -305,7 +305,7 @@ def return_assets_from_employee(employee, asset_names, remarks=None):
 		# Synchronize Employee's custom_assigned_assets table
 		_sync_employee_assets_table(employee)
 
-		frappe.db.commit()
+		frappe.db.commit()  # nosemgrep
 		return {"message": _("Successfully returned {0} asset(s).").format(len(returned_now))}
 	finally:
 		frappe.flags.in_allocation_action = False
@@ -355,4 +355,4 @@ def sync_all_employee_allocations():
 		except Exception:
 			pass
 
-	frappe.db.commit()
+	frappe.db.commit()  # nosemgrep

@@ -61,6 +61,7 @@ def process_delayed_employee_checkins():
 				"success": True,
 				"total_delayed_checkins": 0,
 				"attendances_updated": 0,
+				"updated_attendances": [],
 				"message": _("No delayed employee checkin records found to process."),
 			}
 
@@ -171,11 +172,51 @@ def resolve_unassigned_checkin_shifts():
 			)
 
 
+def get_assigned_shifts_for_employee(employee: str, attendance_date) -> list[str]:
+	"""
+	Returns all shift types assigned to the employee for the given attendance date.
+	Checks active submitted Shift Assignments covering attendance_date.
+	If none, falls back to default_shift from Employee master.
+	"""
+	if not employee or not attendance_date:
+		return []
+
+	att_date = getdate(attendance_date)
+	assigned_shifts = frappe.get_all(
+		"Shift Assignment",
+		filters={
+			"employee": employee,
+			"start_date": ["<=", att_date],
+			"docstatus": 1,
+			"status": "Active",
+		},
+		fields=["shift_type", "end_date"],
+		order_by="start_date desc",
+	)
+
+	shifts = []
+	for sa in assigned_shifts:
+		if sa.end_date and getdate(sa.end_date) < att_date:
+			continue
+		if sa.shift_type and sa.shift_type not in shifts:
+			shifts.append(sa.shift_type)
+
+	if not shifts:
+		default_shift = frappe.db.get_value("Employee", employee, "default_shift")
+		if default_shift:
+			shifts.append(default_shift)
+
+	return shifts
+
+
 def get_delayed_checkin_candidates():
 	"""
 	Identifies Employee Checkin records that were uploaded after Attendance
 	was already marked for the corresponding date, or where Attendance already
 	exists and the checkin is unlinked / marked skip_auto_attendance = 1.
+
+	Only check-ins associated with shifts assigned to the employee are considered;
+	check-ins from off-shift periods (offshift = 1) or unassigned shifts are ignored.
 	"""
 	query = """
 		SELECT
@@ -197,7 +238,8 @@ def get_delayed_checkin_candidates():
 			att.attendance_date,
 			att.status AS attendance_status,
 			att.docstatus AS attendance_docstatus,
-			att.creation AS attendance_creation
+			att.creation AS attendance_creation,
+			att.shift AS attendance_shift
 		FROM `tabEmployee Checkin` ec
 		INNER JOIN `tabAttendance` att
 			ON att.employee = ec.employee
@@ -209,11 +251,12 @@ def get_delayed_checkin_candidates():
 			AND (
 				att.shift IS NULL
 				OR att.shift = ''
-				OR ec.shift IS NULL
-				OR ec.shift = ''
-				OR att.shift = ec.shift
+				OR ec.shift = att.shift
 			)
 		WHERE (ec.attendance IS NULL OR ec.attendance = '')
+		  AND (ec.offshift = 0 OR ec.offshift IS NULL)
+		  AND ec.shift IS NOT NULL
+		  AND ec.shift != ''
 		  AND (
 			  ec.skip_auto_attendance = 1
 			  OR ec.creation >= att.creation
@@ -222,13 +265,34 @@ def get_delayed_checkin_candidates():
 		ORDER BY ec.employee, att.attendance_date, ec.time ASC
 	"""
 	try:
-		return frappe.db.sql(query, as_dict=True)
+		candidates = frappe.db.sql(query, as_dict=True)
 	except Exception as err:
 		frappe.log_error(
 			title="Delayed Attendance: Candidate Query Failed",
 			message=f"SQL error in get_delayed_checkin_candidates:\n{err!s}\n\nTraceback:\n{frappe.get_traceback()}",
 		)
 		return []
+
+	# Filter candidates to ensure check-in shift is assigned to the employee for attendance_date
+	valid_candidates = []
+	assigned_shifts_cache = {}
+	for row in candidates:
+		if cint(row.get("offshift")) == 1:
+			continue
+
+		att_date = row.attendance_date or (getdate(row.shift_start) if row.shift_start else getdate(row.time))
+		cache_key = (row.employee, getdate(att_date))
+		if cache_key not in assigned_shifts_cache:
+			assigned_shifts_cache[cache_key] = get_assigned_shifts_for_employee(row.employee, att_date)
+
+		assigned_shifts = assigned_shifts_cache[cache_key]
+		# Only consider if checkin shift matches the attendance shift or is in assigned shifts for that date
+		if row.shift and (
+			row.shift in assigned_shifts or (row.attendance_shift and row.shift == row.attendance_shift)
+		):
+			valid_candidates.append(row)
+
+	return valid_candidates
 
 
 def process_single_attendance_delayed_checkins(
@@ -340,64 +404,148 @@ def process_single_attendance_delayed_checkins(
 		)
 		return False
 
-	# 4. Check Leave Applications
-	has_full_day_leave = frappe.db.exists(
+	# 4. Check for approved Attendance Requests and Leave Applications (docstatus = 1)
+	approved_leave = frappe.db.get_value(
 		"Leave Application",
 		{
 			"employee": employee,
+			"docstatus": 1,
+			"status": "Approved",
 			"from_date": ["<=", attendance_date],
 			"to_date": [">=", attendance_date],
-			"status": "Approved",
-			"docstatus": 1,
-			"half_day": 0,
 		},
-	)
-	has_half_day_leave = frappe.db.exists(
-		"Leave Application",
-		{
-			"employee": employee,
-			"from_date": ["<=", attendance_date],
-			"to_date": [">=", attendance_date],
-			"status": "Approved",
-			"docstatus": 1,
-			"half_day": 1,
-		},
+		[
+			"name",
+			"leave_type",
+			"half_day",
+			"half_day_date",
+			"total_leave_days",
+			"custom_is_partial_day_leave",
+			"custom_partial_day_type",
+			"custom_partial_day_duration",
+		],
+		as_dict=True,
 	)
 
+	approved_att_req = frappe.db.get_value(
+		"Attendance Request",
+		{
+			"employee": employee,
+			"docstatus": 1,
+			"from_date": ["<=", attendance_date],
+			"to_date": [">=", attendance_date],
+		},
+		["name", "reason", "half_day", "half_day_date"],
+		as_dict=True,
+	)
+
+	is_full_day_leave = False
+	is_half_day_leave = False
+	if approved_leave:
+		if cint(approved_leave.custom_is_partial_day_leave):
+			pass
+		elif (
+			cint(approved_leave.half_day)
+			or flt(approved_leave.total_leave_days) == 0.5
+			or (
+				approved_leave.half_day_date
+				and getdate(approved_leave.half_day_date) == getdate(attendance_date)
+			)
+		):
+			is_half_day_leave = True
+		else:
+			is_full_day_leave = True
+
 	half_day_status = None
-	if has_full_day_leave or att_doc.status == "On Leave":
+	in_time = calculated["in_time"]
+	out_time = calculated["out_time"]
+	working_hours = calculated["working_hours"]
+	late_entry = calculated["late_entry"]
+	early_exit = calculated["early_exit"]
+	penalty_val = cint(getattr(att_doc, "custom_penalty", 0))
+
+	# Priority 1: Approved Full-Day Leave Application
+	if is_full_day_leave or att_doc.status == "On Leave":
 		final_status = "On Leave"
-	elif has_half_day_leave or (att_doc.status == "Half Day" and getattr(att_doc, "leave_type", None)):
+		if approved_leave:
+			att_doc.leave_application = approved_leave.name
+			att_doc.leave_type = approved_leave.leave_type
+		# Full day leave takes priority over check-ins; check-in/out times not required for attendance processing
+		late_entry = 0
+		early_exit = 0
+		penalty_val = 0
+
+	# Priority 2: Approved Attendance Request
+	elif approved_att_req:
+		att_doc.attendance_request = approved_att_req.name
+		if is_half_day_leave:
+			final_status = "Half Day"
+			if approved_leave:
+				att_doc.leave_application = approved_leave.name
+				att_doc.leave_type = approved_leave.leave_type
+			half_day_status = "Present"
+		elif approved_att_req.half_day and (
+			not approved_att_req.half_day_date
+			or getdate(approved_att_req.half_day_date) == getdate(attendance_date)
+		):
+			final_status = "Half Day"
+			half_day_status = "Present" if calculated["status"] in ("Present", "Half Day") else "Absent"
+		elif approved_att_req.reason == "Work From Home":
+			final_status = "Work From Home"
+		else:
+			final_status = "Present"
+
+		# Attendance Request approved: suppress late entry / early exit penalties
+		late_entry = 0
+		early_exit = 0
+		penalty_val = 0
+
+	# Priority 3: Approved Half-Day Leave Application (without Attendance Request)
+	elif is_half_day_leave or (att_doc.status == "Half Day" and getattr(att_doc, "leave_type", None)):
 		final_status = "Half Day"
+		if approved_leave:
+			att_doc.leave_application = approved_leave.name
+			att_doc.leave_type = approved_leave.leave_type
 		half_day_status = "Present" if calculated["status"] in ("Present", "Half Day") else "Absent"
+		if half_day_status == "Present":
+			penalty_val = 0
+
+	# Priority 4: Normal check-in/check-out calculation
 	else:
 		final_status = calculated["status"]
 		if final_status == "Half Day":
 			half_day_status = "Present"
+		if final_status == "Present" and not late_entry:
+			penalty_val = 0
 
 	# Set recalculated fields on att_doc
-	att_doc.working_hours = calculated["working_hours"]
-	att_doc.in_time = calculated["in_time"]
-	att_doc.out_time = calculated["out_time"]
-	att_doc.late_entry = calculated["late_entry"]
-	att_doc.early_exit = calculated["early_exit"]
+	att_doc.working_hours = working_hours
+	att_doc.in_time = in_time
+	att_doc.out_time = out_time
+	att_doc.late_entry = late_entry
+	att_doc.early_exit = early_exit
 	att_doc.status = final_status
 	if applicable_shift:
 		att_doc.shift = applicable_shift
 
-	# Apply Artem ERP Partial Day leave adjustments if applicable
-	try:
-		from artem_erp.doc_events.attendance import apply_partial_day_to_attendance
+	# Apply Artem ERP Partial Day leave adjustments if applicable (only if not already overridden by full leave or attendance request)
+	if not is_full_day_leave and not approved_att_req:
+		try:
+			from artem_erp.doc_events.attendance import apply_partial_day_to_attendance
 
-		apply_partial_day_to_attendance(att_doc)
-	except Exception as err:
-		frappe.log_error(
-			title=f"Delayed Attendance: Partial Day Adjustment Failed for {attendance_name}",
-			message=(
-				f"Failed applying partial day adjustment on Attendance {attendance_name} for employee {employee}:\n"
-				f"{err!s}\n\nTraceback:\n{frappe.get_traceback()}"
-			),
-		)
+			apply_partial_day_to_attendance(att_doc)
+			# Refresh penalty_val after applying partial-day adjustments
+			if hasattr(att_doc, "custom_penalty"):
+				penalty_val = cint(att_doc.custom_penalty)
+
+		except Exception as err:
+			frappe.log_error(
+				title=f"Delayed Attendance: Partial Day Adjustment Failed for {attendance_name}",
+				message=(
+					f"Failed applying partial day adjustment on Attendance {attendance_name} for employee {employee}:\n"
+					f"{err!s}\n\nTraceback:\n{frappe.get_traceback()}"
+				),
+			)
 
 	# Calculate overtime if applicable
 	overtime_values = {}
@@ -435,6 +583,17 @@ def process_single_attendance_delayed_checkins(
 		values_to_update["half_day_status"] = half_day_status
 		values_to_update["modify_half_day_status"] = 0
 
+	if hasattr(att_doc, "attendance_request") or frappe.get_meta("Attendance").has_field(
+		"attendance_request"
+	):
+		values_to_update["attendance_request"] = getattr(att_doc, "attendance_request", None)
+
+	if hasattr(att_doc, "leave_application") or frappe.get_meta("Attendance").has_field("leave_application"):
+		values_to_update["leave_application"] = getattr(att_doc, "leave_application", None)
+
+	if hasattr(att_doc, "leave_type") or frappe.get_meta("Attendance").has_field("leave_type"):
+		values_to_update["leave_type"] = getattr(att_doc, "leave_type", None)
+
 	if overtime_values:
 		values_to_update.update(overtime_values)
 
@@ -447,10 +606,7 @@ def process_single_attendance_delayed_checkins(
 		)
 
 	if frappe.get_meta("Attendance").has_field("custom_penalty"):
-		if final_status == "Present" and not att_doc.late_entry:
-			values_to_update["custom_penalty"] = 0
-		else:
-			values_to_update["custom_penalty"] = cint(getattr(att_doc, "custom_penalty", 0))
+		values_to_update["custom_penalty"] = penalty_val
 
 	try:
 		frappe.db.set_value("Attendance", attendance_name, values_to_update, update_modified=True)
@@ -502,13 +658,20 @@ def get_all_shift_logs(employee: str, shift: str | None, attendance_date, target
 	"""
 	Fetches all Employee Checkin logs for the employee corresponding to the
 	specified shift and attendance date.
+	Only check-ins associated with the shift assigned to the employee are returned.
+	Check-ins from off-shift periods (offshift = 1) or unassigned shifts are ignored.
 	"""
+	assigned_shifts = get_assigned_shifts_for_employee(employee, attendance_date)
+	applicable_shift = shift
+	if not applicable_shift and assigned_shifts:
+		applicable_shift = assigned_shifts[0]
+
 	filters = {
 		"employee": employee,
 		"offshift": 0,
 	}
-	if shift:
-		filters["shift"] = shift
+	if applicable_shift:
+		filters["shift"] = applicable_shift
 
 	# Optimize query: filter by target_shift_start or date range around attendance_date
 	if target_shift_start:
@@ -535,6 +698,7 @@ def get_all_shift_logs(employee: str, shift: str | None, attendance_date, target
 				"shift_actual_start",
 				"shift_actual_end",
 				"device_id",
+				"offshift",
 				"overtime_type",
 				"skip_auto_attendance",
 				"attendance",
@@ -553,6 +717,18 @@ def get_all_shift_logs(employee: str, shift: str | None, attendance_date, target
 
 	matched_logs = []
 	for l in logs:
+		if cint(l.get("offshift")) == 1:
+			continue
+		# Ensure the log's shift is assigned to the employee
+		if (
+			assigned_shifts
+			and l.shift
+			and l.shift not in assigned_shifts
+			and (applicable_shift and l.shift != applicable_shift)
+		):
+			continue
+		if not l.shift:
+			continue
 		if log_belongs_to_shift_date(l, attendance_date, target_shift_start):
 			matched_logs.append(l)
 

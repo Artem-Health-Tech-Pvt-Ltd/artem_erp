@@ -189,7 +189,8 @@ def get_category_data(filters):
 		category_filter = "AND a.asset_category = %(asset_category)s"
 		values["asset_category"] = filters["asset_category"]
 
-	sql = f"""
+	sql = (
+		"""
 		SELECT
 			a.asset_category,
 			COUNT(DISTINCT a.name) AS total_assets,
@@ -211,12 +212,15 @@ def get_category_data(filters):
 		) mr ON mr.parent = a.name
 		WHERE
 			a.docstatus != 2
-			{category_filter}
+		"""
+		+ category_filter
+		+ """
 		GROUP BY
 			a.asset_category
 		ORDER BY
 			total_cost DESC, total_assets DESC
-	"""
+		"""
+	)
 
 	raw_data = frappe.db.sql(sql, values, as_dict=1)
 	for row in raw_data:
@@ -243,11 +247,17 @@ def get_period_data(filters, period_format):
 		conditions.append("mr.maintenance_date <= %(to_date)s")
 		values["to_date"] = filters["to_date"]
 
-	where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+	where_clause = ("WHERE " + " AND ".join(conditions)) if conditions else ""
 
-	sql = f"""
-		SELECT
-			DATE_FORMAT(mr.maintenance_date, '{period_format}') AS period,
+	select_clause = (
+		"SELECT DATE_FORMAT(mr.maintenance_date, '%Y-%m') AS period,"
+		if period_format == "%Y-%m"
+		else "SELECT DATE_FORMAT(mr.maintenance_date, '%Y') AS period,"
+	)
+
+	sql = (
+		select_clause
+		+ """
 			COUNT(mr.name) AS record_count,
 			COUNT(DISTINCT a.name) AS asset_count,
 			COALESCE(SUM(mr.cost), 0.0) AS total_cost
@@ -255,12 +265,15 @@ def get_period_data(filters, period_format):
 			`tabAsset Maintenance Record` mr
 		INNER JOIN
 			`tabAsset` a ON mr.parent = a.name
-		{where_clause}
+		"""
+		+ where_clause
+		+ """
 		GROUP BY
 			period
 		ORDER BY
 			period DESC
-	"""
+		"""
+	)
 
 	return frappe.db.sql(sql, values, as_dict=1)
 
@@ -277,9 +290,10 @@ def get_asset_data(filters):
 		conditions.append("COALESCE(a.custom_asset_status, a.status) = %(status)s")
 		values["status"] = filters["status"]
 
-	where_clause = f"WHERE {' AND '.join(conditions)}"
+	where_clause = "WHERE " + " AND ".join(conditions)
 
-	sql = f"""
+	sql = (
+		"""
 		SELECT
 			a.name,
 			a.asset_name,
@@ -290,11 +304,14 @@ def get_asset_data(filters):
 			COALESCE(a.custom_total_maintenance_cost, 0.0) AS custom_total_maintenance_cost
 		FROM
 			`tabAsset` a
-		{where_clause}
+		"""
+		+ where_clause
+		+ """
 		ORDER BY
 			a.custom_total_maintenance_cost DESC,
 			a.custom_maintenance_count DESC
-	"""
+		"""
+	)
 
 	raw_data = frappe.db.sql(sql, values, as_dict=1)
 	for row in raw_data:

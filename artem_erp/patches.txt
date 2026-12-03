@@ -28,3 +28,4 @@ artem_erp.patches.set_hrms_translations 18/11/2026
 artem_erp.patches.update_assets_workspace_sidebar 19/11/2026
 artem_erp.patches.custom_field_salary_component_override 20/11/2026
 artem_erp.patches.salary_component_override_shortcut 21/11/2026
+artem_erp.patches.delete_and_recreate_partial_day_fields 30/11/2026

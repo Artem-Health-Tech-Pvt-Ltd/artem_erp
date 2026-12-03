@@ -13,7 +13,7 @@ class AssetCategorySpecification(Document):
 
 
 @frappe.whitelist()
-def get_next_asset_number(asset_category):
+def get_next_asset_number(asset_category: str):
 	"""
 	Calculates the next sequential number for an asset category based on the
 	highest existing number found for that category's prefix.
@@ -78,19 +78,27 @@ def get_highest_asset_number_and_padding(prefix, asset_category=None):
 
 	# Match prefix e.g. "AHT-LAP-AMD-%"
 	pattern = f"{prefix}-%"
-	filters = ["name LIKE %s"]
-	params = [pattern]
-	if asset_category:
-		filters.append("asset_category = %s")
-		params.append(asset_category)
-
-	query = f"""
-		SELECT name, custom_series_number, custom_device_id
-		FROM `tabAsset`
-		WHERE {" OR ".join(filters)}
-	"""
 	try:
-		existing_assets = frappe.db.sql(query, tuple(params), as_dict=True)
+		if asset_category:
+			existing_assets = frappe.db.sql(
+				"""
+				SELECT name, custom_series_number, custom_device_id
+				FROM `tabAsset`
+				WHERE name LIKE %s OR asset_category = %s
+				""",
+				(pattern, asset_category),
+				as_dict=True,
+			)
+		else:
+			existing_assets = frappe.db.sql(
+				"""
+				SELECT name, custom_series_number, custom_device_id
+				FROM `tabAsset`
+				WHERE name LIKE %s
+				""",
+				(pattern,),
+				as_dict=True,
+			)
 	except Exception:
 		existing_assets = []
 
