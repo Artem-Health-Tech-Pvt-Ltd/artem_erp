@@ -346,9 +346,8 @@ frappe.ui.form.on("Asset Maintenance Record", {
 
 			const $btn = $(`
 				<div class="create-repair-btn-container" style="margin-top: 6px;">
-					<button type="button" class="btn btn-xs ${
-						has_repair ? "btn-info" : "btn-primary"
-					} create-repair-btn">
+					<button type="button" class="btn btn-xs ${has_repair ? "btn-info" : "btn-primary"
+				} create-repair-btn">
 						<i class="fa fa-wrench"></i> ${label}
 					</button>
 				</div>
@@ -974,26 +973,26 @@ function _render_assignment_history(frm) {
 
 					const prev_cust = row.previous_custodian
 						? `<a href="/app/employee/${encodeURIComponent(
-								row.previous_custodian
-						  )}"><b>${frappe.utils.escape_html(
-								row.previous_custodian_name || row.previous_custodian
-						  )}</b></a>`
+							row.previous_custodian
+						)}"><b>${frappe.utils.escape_html(
+							row.previous_custodian_name || row.previous_custodian
+						)}</b></a>`
 						: `<span class="text-muted">-</span>`;
 
 					const curr_cust = row.employee
 						? `<a href="/app/employee/${encodeURIComponent(
-								row.employee
-						  )}"><b>${frappe.utils.escape_html(
-								row.employee_name || row.employee
-						  )}</b></a>`
+							row.employee
+						)}"><b>${frappe.utils.escape_html(
+							row.employee_name || row.employee
+						)}</b></a>`
 						: `<span class="text-muted">-</span>`;
 
 					const movement_ref = row.asset_movement
 						? `<a href="/app/asset-movement/${encodeURIComponent(
-								row.asset_movement
-						  )}" class="badge badge-info">${frappe.utils.escape_html(
-								row.asset_movement
-						  )}</a>`
+							row.asset_movement
+						)}" class="badge badge-info">${frappe.utils.escape_html(
+							row.asset_movement
+						)}</a>`
 						: `<span class="text-muted">-</span>`;
 
 					const actor =
@@ -1006,11 +1005,10 @@ function _render_assignment_history(frm) {
 							<td>${curr_cust}</td>
 							<td>${movement_ref}</td>
 							<td>${row.assignment_date ? frappe.datetime.str_to_user(row.assignment_date) : "-"}</td>
-							<td>${
-								row.return_date
-									? frappe.datetime.str_to_user(row.return_date)
-									: "<span class='text-muted'>Active</span>"
-							}</td>
+							<td>${row.return_date
+							? frappe.datetime.str_to_user(row.return_date)
+							: "<span class='text-muted'>Active</span>"
+						}</td>
 							<td>${status_badge}</td>
 							<td>${frappe.utils.escape_html(actor)}</td>
 							<td>${frappe.utils.escape_html(row.remarks || "-")}</td>
