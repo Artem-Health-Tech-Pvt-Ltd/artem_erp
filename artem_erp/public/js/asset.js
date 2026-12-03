@@ -250,6 +250,49 @@ frappe.ui.form.on("Asset Specification", {
 		const row = frappe.get_doc(cdt, cdn);
 		_validate_spec_row_type(row);
 	},
+
+	form_render(frm, cdt, cdn) {
+		const row = locals[cdt][cdn];
+		const grid_row = frm.fields_dict.custom_specifications?.grid?.grid_rows_by_docname[cdn];
+		if (!grid_row || !grid_row.grid_form || !row) return;
+
+		const val_field = grid_row.grid_form.fields_dict["value"];
+		if (!val_field) return;
+
+		if (row.data_type === "Select" && row.options) {
+			const opts = row.options
+				.split("\n")
+				.map((o) => o.trim())
+				.filter(Boolean);
+			const select_options = ["", ...opts].join("\n");
+
+			if (val_field.df.fieldtype !== "Select") {
+				const cloned_df = Object.assign({}, val_field.df, {
+					fieldtype: "Select",
+					options: select_options,
+				});
+				val_field.$wrapper.empty();
+				const new_ctrl = frappe.ui.form.make_control({
+					df: cloned_df,
+					parent: val_field.$wrapper,
+					render_input: true,
+					doc: row,
+					doctype: row.doctype,
+					docname: row.name,
+					frm: frm,
+					grid: grid_row.grid,
+					grid_row: grid_row,
+				});
+				new_ctrl.refresh();
+				new_ctrl.set_input(row.value || "");
+				grid_row.grid_form.fields_dict["value"] = new_ctrl;
+			} else if (val_field.df.options !== select_options) {
+				val_field.df.options = select_options;
+				val_field.refresh();
+				val_field.set_input(row.value || "");
+			}
+		}
+	},
 });
 
 // ─── Maintenance Record child table handler ───────────────────────────────────
@@ -303,9 +346,8 @@ frappe.ui.form.on("Asset Maintenance Record", {
 
 			const $btn = $(`
 				<div class="create-repair-btn-container" style="margin-top: 6px;">
-					<button type="button" class="btn btn-xs ${
-						has_repair ? "btn-info" : "btn-primary"
-					} create-repair-btn">
+					<button type="button" class="btn btn-xs ${has_repair ? "btn-info" : "btn-primary"
+				} create-repair-btn">
 						<i class="fa fa-wrench"></i> ${label}
 					</button>
 				</div>
@@ -705,16 +747,42 @@ function _decorate_spec_grid(frm) {
 			$row.find(".col[data-fieldname='spec_name'] .static-area").addClass("spec-required");
 		}
 
-		// Type hints in the Value cell
+		// Render Select-type specification Value cell as a proper dropdown
+		const $val_cell = $row.find(".col[data-fieldname='value']");
+		if (doc.data_type === "Select" && doc.options) {
+			$val_cell.find(".spec-hint").remove();
+			const opts = doc.options
+				.split("\n")
+				.map((o) => o.trim())
+				.filter(Boolean);
+			const select_options = ["", ...opts].join("\n");
+
+			const val_col = grid_row.columns && grid_row.columns["value"];
+			if (val_col && val_col.df) {
+				val_col.df = Object.assign({}, val_col.df, {
+					fieldtype: "Select",
+					options: select_options,
+				});
+				if (val_col.field && val_col.field.df.fieldtype !== "Select") {
+					val_col.field_area.empty();
+					delete val_col.field;
+					if (grid_row.on_grid_fields_dict) {
+						delete grid_row.on_grid_fields_dict["value"];
+					}
+					grid_row.make_control(val_col);
+				} else if (val_col.field && val_col.field.df.options !== select_options) {
+					val_col.field.df.options = select_options;
+					val_col.field.refresh();
+				}
+			}
+		}
+
+		// Type hints in the Value cell (non-Select types)
 		let hint = "";
 		if (doc.data_type === "Int") hint = __("Number expected");
 		if (doc.data_type === "Float") hint = __("Decimal number expected");
 		if (doc.data_type === "Date") hint = __("Date (YYYY-MM-DD)");
-		if (doc.data_type === "Select" && doc.options) {
-			hint = doc.options.split("\n").filter(Boolean).join(" / ");
-		}
 		if (hint) {
-			const $val_cell = $row.find(".col[data-fieldname='value']");
 			if ($val_cell.length && !$val_cell.find(".spec-hint").length) {
 				$val_cell.append(`<div class="spec-hint">${hint}</div>`);
 			}
@@ -905,26 +973,26 @@ function _render_assignment_history(frm) {
 
 					const prev_cust = row.previous_custodian
 						? `<a href="/app/employee/${encodeURIComponent(
-								row.previous_custodian
-						  )}"><b>${frappe.utils.escape_html(
-								row.previous_custodian_name || row.previous_custodian
-						  )}</b></a>`
+							row.previous_custodian
+						)}"><b>${frappe.utils.escape_html(
+							row.previous_custodian_name || row.previous_custodian
+						)}</b></a>`
 						: `<span class="text-muted">-</span>`;
 
 					const curr_cust = row.employee
 						? `<a href="/app/employee/${encodeURIComponent(
-								row.employee
-						  )}"><b>${frappe.utils.escape_html(
-								row.employee_name || row.employee
-						  )}</b></a>`
+							row.employee
+						)}"><b>${frappe.utils.escape_html(
+							row.employee_name || row.employee
+						)}</b></a>`
 						: `<span class="text-muted">-</span>`;
 
 					const movement_ref = row.asset_movement
 						? `<a href="/app/asset-movement/${encodeURIComponent(
-								row.asset_movement
-						  )}" class="badge badge-info">${frappe.utils.escape_html(
-								row.asset_movement
-						  )}</a>`
+							row.asset_movement
+						)}" class="badge badge-info">${frappe.utils.escape_html(
+							row.asset_movement
+						)}</a>`
 						: `<span class="text-muted">-</span>`;
 
 					const actor =
@@ -937,11 +1005,10 @@ function _render_assignment_history(frm) {
 							<td>${curr_cust}</td>
 							<td>${movement_ref}</td>
 							<td>${row.assignment_date ? frappe.datetime.str_to_user(row.assignment_date) : "-"}</td>
-							<td>${
-								row.return_date
-									? frappe.datetime.str_to_user(row.return_date)
-									: "<span class='text-muted'>Active</span>"
-							}</td>
+							<td>${row.return_date
+							? frappe.datetime.str_to_user(row.return_date)
+							: "<span class='text-muted'>Active</span>"
+						}</td>
 							<td>${status_badge}</td>
 							<td>${frappe.utils.escape_html(actor)}</td>
 							<td>${frappe.utils.escape_html(row.remarks || "-")}</td>
