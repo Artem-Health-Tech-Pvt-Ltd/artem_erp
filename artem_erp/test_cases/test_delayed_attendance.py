@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 import frappe
 from frappe.tests import IntegrationTestCase
-from frappe.utils import getdate, nowdate
+from frappe.utils import add_days, getdate, nowdate
 
 from artem_erp.scheduler_events.delayed_attendance import (
 	calculate_attendance_for_logs,
@@ -302,7 +302,7 @@ class TestDelayedAttendance(IntegrationTestCase):
 		)
 
 		# 3. Run delayed attendance scheduler
-		result = process_delayed_employee_checkins()
+		result = process_delayed_employee_checkins(from_date=test_date, up_to_date=test_date)
 		self.assertTrue(result["success"])
 		self.assertIn(att.name, result["updated_attendances"])
 
@@ -362,7 +362,7 @@ class TestDelayedAttendance(IntegrationTestCase):
 			skip_auto_attendance=1,
 		)
 
-		result = process_delayed_employee_checkins()
+		result = process_delayed_employee_checkins(from_date=test_date, up_to_date=test_date)
 		self.assertTrue(result["success"])
 		self.assertIn(att.name, result["updated_attendances"])
 
@@ -419,7 +419,7 @@ class TestDelayedAttendance(IntegrationTestCase):
 			skip_auto_attendance=1,
 		)
 
-		result = process_delayed_employee_checkins()
+		result = process_delayed_employee_checkins(from_date=test_date, up_to_date=test_date)
 		self.assertTrue(result["success"])
 		self.assertIn(att.name, result["updated_attendances"])
 
@@ -472,7 +472,7 @@ class TestDelayedAttendance(IntegrationTestCase):
 			update_modified=False,
 		)
 
-		resolve_unassigned_checkin_shifts()
+		resolve_unassigned_checkin_shifts(from_date=test_date, up_to_date=test_date)
 
 		ck_reloaded = frappe.get_doc("Employee Checkin", ck.name)
 		self.assertEqual(ck_reloaded.shift, self.shift_name)
@@ -567,7 +567,7 @@ class TestDelayedAttendance(IntegrationTestCase):
 			skip_auto_attendance=1,
 		)
 
-		result = process_delayed_employee_checkins()
+		result = process_delayed_employee_checkins(from_date=test_date, up_to_date=test_date)
 		self.assertTrue(result["success"])
 		self.assertIn(att.name, result["updated_attendances"])
 
@@ -630,7 +630,7 @@ class TestDelayedAttendance(IntegrationTestCase):
 			skip_auto_attendance=1,
 		)
 
-		result = process_delayed_employee_checkins()
+		result = process_delayed_employee_checkins(from_date=test_date, up_to_date=test_date)
 		self.assertTrue(result["success"])
 		self.assertIn(att.name, result["updated_attendances"])
 
@@ -668,7 +668,7 @@ class TestDelayedAttendance(IntegrationTestCase):
 			skip_auto_attendance=1,
 		)
 
-		result = process_delayed_employee_checkins()
+		result = process_delayed_employee_checkins(from_date=test_date, up_to_date=test_date)
 		self.assertTrue(result["success"])
 		self.assertNotIn(att.name, result["updated_attendances"])
 
@@ -732,9 +732,296 @@ class TestDelayedAttendance(IntegrationTestCase):
 			update_modified=False,
 		)
 
-		result = process_delayed_employee_checkins()
+		result = process_delayed_employee_checkins(from_date=test_date, up_to_date=test_date)
 		self.assertTrue(result["success"])
 		self.assertNotIn(att.name, result["updated_attendances"])
 
 		att_reloaded = frappe.get_doc("Attendance", att.name)
 		self.assertEqual(att_reloaded.status, "Absent")
+
+	def test_delayed_checkin_clears_stale_penalty(self):
+		"""
+		Scenario: Attendance was initially marked Absent with custom_penalty=1.
+		When delayed IN and OUT punches complete the working day without late entry
+		(and with no partial-day leave), custom_penalty must be cleared to 0.
+		"""
+		if not frappe.get_meta("Attendance").has_field("custom_penalty"):
+			self.skipTest("Attendance does not have custom_penalty field.")
+
+		test_date = self.test_date_1
+		att = frappe.get_doc(
+			{
+				"doctype": "Attendance",
+				"employee": self.employee,
+				"attendance_date": test_date,
+				"status": "Absent",
+				"shift": self.shift_name,
+				"working_hours": 0.0,
+				"custom_penalty": 1,
+			}
+		).insert(ignore_permissions=True)
+		att.submit()
+		self.cleanup_records.append(("Attendance", att.name))
+
+		# Delayed punches completing full 9-hour shift on time
+		self.create_checkin(
+			time=f"{test_date} 09:00:00",
+			shift=self.shift_name,
+			skip_auto_attendance=1,
+		)
+		self.create_checkin(
+			time=f"{test_date} 18:00:00",
+			shift=self.shift_name,
+			skip_auto_attendance=1,
+		)
+
+		result = process_delayed_employee_checkins(from_date=test_date, up_to_date=test_date)
+		self.assertTrue(result["success"])
+		self.assertIn(att.name, result["updated_attendances"])
+
+		att_reloaded = frappe.get_doc("Attendance", att.name)
+		self.assertEqual(att_reloaded.status, "Present")
+		self.assertEqual(att_reloaded.late_entry, 0)
+		self.assertEqual(att_reloaded.custom_penalty, 0)
+
+	def test_last_30_days_filtering_scope(self):
+		"""
+		By default, process_delayed_employee_checkins processes delayed checkins
+		within the last 30 days up to today and ignores records older than 30 days.
+		"""
+		today_date = getdate()
+		recent_date = str(add_days(today_date, -10))
+		old_date = str(add_days(today_date, -35))
+		self.clean_test_dates([recent_date, old_date])
+
+		att_recent = frappe.get_doc(
+			{
+				"doctype": "Attendance",
+				"employee": self.employee,
+				"attendance_date": recent_date,
+				"status": "Absent",
+				"shift": self.shift_name,
+				"working_hours": 0.0,
+				"custom_penalty": 1,
+			}
+		).insert(ignore_permissions=True)
+		att_recent.submit()
+		self.cleanup_records.append(("Attendance", att_recent.name))
+
+		att_old = frappe.get_doc(
+			{
+				"doctype": "Attendance",
+				"employee": self.employee,
+				"attendance_date": old_date,
+				"status": "Absent",
+				"shift": self.shift_name,
+				"working_hours": 0.0,
+				"custom_penalty": 1,
+			}
+		).insert(ignore_permissions=True)
+		att_old.submit()
+		self.cleanup_records.append(("Attendance", att_old.name))
+
+		for dt in (recent_date, old_date):
+			self.create_checkin(time=f"{dt} 09:00:00", shift=self.shift_name, skip_auto_attendance=1)
+			self.create_checkin(time=f"{dt} 18:00:00", shift=self.shift_name, skip_auto_attendance=1)
+
+		result = process_delayed_employee_checkins()
+		self.assertTrue(result["success"])
+		self.assertIn(att_recent.name, result["updated_attendances"])
+		self.assertNotIn(att_old.name, result["updated_attendances"])
+
+		recent_reloaded = frappe.get_doc("Attendance", att_recent.name)
+		self.assertEqual(recent_reloaded.status, "Present")
+		if hasattr(recent_reloaded, "custom_penalty"):
+			self.assertEqual(recent_reloaded.custom_penalty, 0)
+
+		old_reloaded = frappe.get_doc("Attendance", att_old.name)
+		self.assertEqual(old_reloaded.status, "Absent")
+
+	def test_delayed_checkin_incomplete_hours_adds_penalty_reason_comment(self):
+		"""
+		When delayed checkins still result in incomplete working hours, penalty stays applied
+		and a comment explaining the exact incomplete-hours reason is added.
+		"""
+		if not frappe.get_meta("Attendance").has_field("custom_penalty") or not frappe.db.exists(
+			"DocType", "Artem Setting"
+		):
+			self.skipTest("Attendance custom_penalty or Artem Setting not available.")
+
+		orig_setting = {
+			"apply_attendance_penalty": frappe.db.get_single_value(
+				"Artem Setting", "apply_attendance_penalty"
+			)
+		}
+		frappe.db.set_single_value("Artem Setting", "apply_attendance_penalty", 1)
+		frappe.clear_document_cache("Artem Setting")
+		try:
+			test_date = self.test_date_1
+			att = frappe.get_doc(
+				{
+					"doctype": "Attendance",
+					"employee": self.employee,
+					"attendance_date": test_date,
+					"status": "Absent",
+					"shift": self.shift_name,
+					"working_hours": 0.0,
+					"custom_penalty": 1,
+				}
+			).insert(ignore_permissions=True)
+			att.submit()
+			self.cleanup_records.append(("Attendance", att.name))
+
+			# 5.0 hours (< 6.0 half-day threshold)
+			self.create_checkin(time=f"{test_date} 09:00:00", shift=self.shift_name, skip_auto_attendance=1)
+			self.create_checkin(time=f"{test_date} 14:00:00", shift=self.shift_name, skip_auto_attendance=1)
+
+			result = process_delayed_employee_checkins(from_date=test_date, up_to_date=test_date)
+			self.assertTrue(result["success"])
+			self.assertIn(att.name, result["updated_attendances"])
+
+			att_reloaded = frappe.get_doc("Attendance", att.name)
+			self.assertEqual(att_reloaded.status, "Half Day")
+			self.assertEqual(att_reloaded.custom_penalty, 1)
+
+			comments = frappe.get_all(
+				"Comment",
+				filters={"reference_doctype": "Attendance", "reference_name": att.name},
+				pluck="content",
+			)
+			self.assertTrue(
+				any("Minimum required working hours not completed" in c for c in comments),
+				f"Expected incomplete hours comment in {comments}",
+			)
+		finally:
+			if orig_setting:
+				frappe.db.set_single_value("Artem Setting", orig_setting)
+				frappe.clear_document_cache("Artem Setting")
+
+	def test_delayed_checkin_late_entry_exceeding_limit_retains_penalty_with_comment(self):
+		"""
+		When working hours are completed via delayed checkins, if late_entry exceeds the
+		monthly allowed limit, penalty remains applied with an explanatory comment; if within
+		the monthly limit, penalty is removed with a removal comment.
+		"""
+		if not frappe.get_meta("Attendance").has_field("custom_penalty") or not frappe.db.exists(
+			"DocType", "Artem Setting"
+		):
+			self.skipTest("Attendance custom_penalty or Artem Setting not available.")
+
+		orig_setting = {
+			"apply_attendance_penalty": frappe.db.get_single_value(
+				"Artem Setting", "apply_attendance_penalty"
+			),
+			"apply_late_entry_penalty": frappe.db.get_single_value(
+				"Artem Setting", "apply_late_entry_penalty"
+			),
+			"allowed_late_entries_per_month": frappe.db.get_single_value(
+				"Artem Setting", "allowed_late_entries_per_month"
+			),
+		}
+		orig_shift = frappe.db.get_value(
+			"Shift Type",
+			self.shift_name,
+			["enable_late_entry_marking", "late_entry_grace_period"],
+			as_dict=True,
+		)
+		frappe.db.set_single_value(
+			"Artem Setting",
+			{
+				"apply_attendance_penalty": 1,
+				"apply_late_entry_penalty": 1,
+				"allowed_late_entries_per_month": 1,
+			},
+		)
+		frappe.clear_document_cache("Artem Setting")
+		frappe.db.set_value(
+			"Shift Type",
+			self.shift_name,
+			{"enable_late_entry_marking": 1, "late_entry_grace_period": 0},
+			update_modified=False,
+		)
+		frappe.clear_document_cache("Shift Type", self.shift_name)
+
+		try:
+			# Case 1: 1st late entry in month (within limit of 1) -> penalty removed
+			d1 = self.test_date_1
+			att1 = frappe.get_doc(
+				{
+					"doctype": "Attendance",
+					"employee": self.employee,
+					"attendance_date": d1,
+					"status": "Absent",
+					"shift": self.shift_name,
+					"working_hours": 0.0,
+					"custom_penalty": 1,
+				}
+			).insert(ignore_permissions=True)
+			att1.submit()
+			self.cleanup_records.append(("Attendance", att1.name))
+
+			self.create_checkin(time=f"{d1} 09:30:00", shift=self.shift_name, skip_auto_attendance=1)
+			self.create_checkin(time=f"{d1} 19:00:00", shift=self.shift_name, skip_auto_attendance=1)
+
+			process_delayed_employee_checkins(from_date=d1, up_to_date=d1)
+
+			att1_reloaded = frappe.get_doc("Attendance", att1.name)
+			self.assertEqual(att1_reloaded.status, "Present")
+			self.assertEqual(att1_reloaded.late_entry, 1)
+			self.assertEqual(att1_reloaded.custom_penalty, 0)
+
+			comments1 = frappe.get_all(
+				"Comment",
+				filters={"reference_doctype": "Attendance", "reference_name": att1.name},
+				pluck="content",
+			)
+			self.assertTrue(
+				any("Attendance penalty removed" in c for c in comments1),
+				f"Expected penalty removal comment in {comments1}",
+			)
+
+			# Case 2: 2nd late entry in month (exceeds limit of 1) -> penalty stays with reason comment
+			d2 = self.test_date_2
+			att2 = frappe.get_doc(
+				{
+					"doctype": "Attendance",
+					"employee": self.employee,
+					"attendance_date": d2,
+					"status": "Absent",
+					"shift": self.shift_name,
+					"working_hours": 0.0,
+					"custom_penalty": 1,
+				}
+			).insert(ignore_permissions=True)
+			att2.submit()
+			self.cleanup_records.append(("Attendance", att2.name))
+
+			self.create_checkin(time=f"{d2} 09:30:00", shift=self.shift_name, skip_auto_attendance=1)
+			self.create_checkin(time=f"{d2} 19:00:00", shift=self.shift_name, skip_auto_attendance=1)
+
+			process_delayed_employee_checkins(from_date=d2, up_to_date=d2)
+
+			att2_reloaded = frappe.get_doc("Attendance", att2.name)
+			self.assertEqual(att2_reloaded.status, "Half Day")
+			self.assertEqual(att2_reloaded.late_entry, 1)
+			self.assertEqual(att2_reloaded.custom_penalty, 1)
+
+			comments2 = frappe.get_all(
+				"Comment",
+				filters={"reference_doctype": "Attendance", "reference_name": att2.name},
+				pluck="content",
+			)
+			self.assertTrue(
+				any(
+					"Late entry exceeded monthly allowed limit" in c and "marked as Half Day" in c
+					for c in comments2
+				),
+				f"Expected late-entry limit exceeded Half Day comment in {comments2}",
+			)
+		finally:
+			if orig_setting:
+				frappe.db.set_single_value("Artem Setting", orig_setting)
+				frappe.clear_document_cache("Artem Setting")
+			if orig_shift:
+				frappe.db.set_value("Shift Type", self.shift_name, orig_shift, update_modified=False)
+				frappe.clear_document_cache("Shift Type", self.shift_name)

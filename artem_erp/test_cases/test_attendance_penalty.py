@@ -160,51 +160,50 @@ class TestAttendancePenalty(IntegrationTestCase):
 		frappe.db.delete("Attendance Request", {"employee": self.employee})
 		frappe.db.commit()  # nosemgrep
 
-	def test_current_month_filtering_scope(self):
+	def test_last_30_days_filtering_scope(self):
 		"""
-		Eligible attendance records must only include records within the current month
-		(start_of_month up to today/cutoff_date). Previous months must be ignored.
+		Eligible attendance records must include records within the last 30 days
+		up to today/cutoff_date (even if crossing into the previous calendar month).
+		Records older than 30 days must be ignored.
 		"""
 		today_date = getdate()
-		start_of_current_month = get_first_day(today_date)
+		within_window_date = today_date - timedelta(days=10)
+		boundary_date = today_date - timedelta(days=30)
+		older_date = today_date - timedelta(days=35)
 
-		# Record from current month
-		current_month_date = today_date
-		att_curr = frappe.get_doc(
-			{
-				"doctype": "Attendance",
-				"employee": self.employee,
-				"attendance_date": current_month_date,
-				"status": "Absent",
-				"shift": self.shift_name,
-				"working_hours": 0.0,
-				"custom_penalty": 1,
-			}
-		).insert(ignore_permissions=True)
-		att_curr.submit()
-		self.cleanup_records.append(("Attendance", att_curr.name))
+		def _make_att(att_date, status="Absent", working_hours=0.0):
+			att = frappe.get_doc(
+				{
+					"doctype": "Attendance",
+					"employee": self.employee,
+					"attendance_date": att_date,
+					"status": status,
+					"shift": self.shift_name,
+					"working_hours": working_hours,
+					"custom_penalty": 1,
+				}
+			).insert(ignore_permissions=True)
+			att.submit()
+			self.cleanup_records.append(("Attendance", att.name))
+			return att
 
-		# Record from previous month
-		prev_month_date = start_of_current_month - timedelta(days=5)
-		att_prev = frappe.get_doc(
-			{
-				"doctype": "Attendance",
-				"employee": self.employee,
-				"attendance_date": prev_month_date,
-				"status": "Absent",
-				"shift": self.shift_name,
-				"working_hours": 0.0,
-				"custom_penalty": 1,
-			}
-		).insert(ignore_permissions=True)
-		att_prev.submit()
-		self.cleanup_records.append(("Attendance", att_prev.name))
+		att_curr = _make_att(today_date)
+		att_within = _make_att(within_window_date, status="Present", working_hours=9.0)
+		att_boundary = _make_att(boundary_date)
+		att_older = _make_att(older_date, status="Present", working_hours=9.0)
 
 		eligible = get_eligible_attendance_records(up_to_date=today_date)
 		eligible_names = [e.name for e in eligible]
 
 		self.assertIn(att_curr.name, eligible_names)
-		self.assertNotIn(att_prev.name, eligible_names)
+		self.assertIn(att_within.name, eligible_names)
+		self.assertIn(att_boundary.name, eligible_names)
+		self.assertNotIn(att_older.name, eligible_names)
+
+		# Default process_attendance_penalties clears penalty within last 30 days, ignores > 30 days
+		process_attendance_penalties(up_to_date=today_date)
+		self.assertEqual(frappe.db.get_value("Attendance", att_within.name, "custom_penalty"), 0)
+		self.assertEqual(frappe.db.get_value("Attendance", att_older.name, "custom_penalty"), 1)
 
 	def test_penalty_removal_when_checkin_completes_working_hours(self):
 		"""
