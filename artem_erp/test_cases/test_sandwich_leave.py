@@ -206,6 +206,26 @@ class TestSandwichLeave(IntegrationTestCase):
 		self.assertEqual(res.get("intervening_dates"), ["2026-11-07", "2026-11-08"])
 		self.assertEqual(res.get("intervening_days_count"), 2)
 
+	def test_03b_two_application_sandwich_detected_reverse_order(self):
+		"""Later leave (Monday) applied first, earlier leave (Friday) applied later triggers Sandwich Leave condition."""
+		# Monday Leave applied first: Monday 2026-11-09
+		l2 = self._create_leave_application("Casual Leave", "2026-11-09", "2026-11-09", "Monday Leave")
+		self._approve_doc(l2)
+
+		# Friday Leave evaluated: Friday 2026-11-06
+		res = check_sandwich_condition(
+			employee=self.employee,
+			from_date="2026-11-06",
+			to_date="2026-11-06",
+			leave_type="Casual Leave",
+		)
+		self.assertTrue(res.get("sandwich_detected"))
+		self.assertFalse(res.get("is_single_application_holiday"))
+		self.assertTrue(res.get("is_reverse_sandwich"))
+		self.assertEqual(res.get("subsequent_leave"), l2.name)
+		self.assertEqual(res.get("intervening_dates"), ["2026-11-07", "2026-11-08"])
+		self.assertEqual(res.get("intervening_days_count"), 2)
+
 	def test_04_gap_with_working_day_not_sandwich(self):
 		"""If the gap between two leaves contains at least one working day, sandwich rule does not apply."""
 		# Leave on Thursday 2026-11-05 (Friday 2026-11-06 is a working day)
@@ -243,13 +263,13 @@ class TestSandwichLeave(IntegrationTestCase):
 		self.assertFalse(res_a.get("sandwich_detected"))
 
 		# Scenario B: Current leave is Half-Day (preceding leave is full day)
-		l2 = self._create_leave_application("Casual Leave", "2026-11-13", "2026-11-13", "Full-Day Friday")
+		l2 = self._create_leave_application("Casual Leave", "2026-11-27", "2026-11-27", "Full-Day Friday")
 		self._approve_doc(l2)
 
 		res_b = check_sandwich_condition(
 			employee=self.employee,
-			from_date="2026-11-16",
-			to_date="2026-11-16",
+			from_date="2026-11-30",
+			to_date="2026-11-30",
 			leave_type="Casual Leave",
 			half_day=1,
 		)
@@ -370,15 +390,15 @@ class TestSandwichLeave(IntegrationTestCase):
 		self._approve_doc(l2)
 
 		# Attempting to use a 2nd exemption should fail
-		l3 = self._create_leave_application("Casual Leave", "2026-11-13", "2026-11-13", "Next Friday Leave")
+		l3 = self._create_leave_application("Casual Leave", "2026-11-27", "2026-11-27", "Next Friday Leave")
 		self._approve_doc(l3)
 
 		l4 = frappe.new_doc("Leave Application")
 		l4.employee = self.employee
 		l4.leave_approver = self.approver
 		l4.leave_type = "Casual Leave"
-		l4.from_date = "2026-11-16"
-		l4.to_date = "2026-11-16"
+		l4.from_date = "2026-11-30"
+		l4.to_date = "2026-11-30"
 		l4.description = "Next Monday Over Quota"
 		l4.custom_apply_sandwich_exemption = 1
 
@@ -395,7 +415,7 @@ class TestSandwichLeave(IntegrationTestCase):
 		# With exemption: Friday to Monday (4 calendar days - 2 weekend holidays) = 2.0 days
 		# Using distinct dates to avoid overlap with doc_no_exemption
 		doc_with_exemption = self._create_leave_application(
-			"Casual Leave", "2026-11-13", "2026-11-16", "With Exemption", exemption=1
+			"Casual Leave", "2026-11-27", "2026-11-30", "With Exemption", exemption=1
 		)
 		self.assertEqual(flt(doc_with_exemption.total_leave_days), 2.0)
 
@@ -579,3 +599,124 @@ class TestSandwichLeave(IntegrationTestCase):
 		sl_doc = frappe.get_doc("Leave Application", sandwiches[0].name)
 		self.assertEqual(sl_doc.docstatus, 2)
 		self.assertEqual(sl_doc.workflow_state, "Cancelled")
+
+	def test_21_reverse_order_sandwich_generation_and_cancellation(self):
+		"""When employee applies for Monday first, and then applies for Friday, sandwich leave is generated upon approval and cancelled on cancel."""
+		# 1. Apply Monday first (no sandwich detected yet)
+		l2 = self._create_leave_application(
+			"Casual Leave", "2026-11-09", "2026-11-09", "Monday Leave", confirmed=0
+		)
+		self._approve_doc(l2)
+
+		# 2. Apply Friday second with confirmed=1 (sandwich detected across intervening weekend)
+		l1 = self._create_leave_application(
+			"Casual Leave", "2026-11-06", "2026-11-06", "Friday Leave", confirmed=1
+		)
+		self.assertEqual(l1.custom_sandwich_detected, 1)
+		self._approve_doc(l1)
+
+		# 3. Verify sandwich leave was generated for weekend (2026-11-07 to 2026-11-08)
+		sandwiches = frappe.get_all(
+			"Leave Application",
+			filters={"custom_parent_leave_application": l1.name},
+			fields=["name", "from_date", "to_date", "total_leave_days", "docstatus"],
+		)
+		self.assertEqual(len(sandwiches), 1)
+		self.assertEqual(str(sandwiches[0].from_date), "2026-11-07")
+		self.assertEqual(str(sandwiches[0].to_date), "2026-11-08")
+		self.assertEqual(flt(sandwiches[0].total_leave_days), 2.0)
+		self.assertEqual(sandwiches[0].docstatus, 1)
+
+		# 4. Cancelling either application cancels the sandwich leave
+		self._cancel_doc(l2)
+		sl_doc = frappe.get_doc("Leave Application", sandwiches[0].name)
+		self.assertEqual(sl_doc.docstatus, 2)
+
+	def test_22_reverse_creation_pending_then_approve_earlier_then_later(self):
+		"""
+		Exact user scenario:
+		1. Create later leave (30-11-2026) first (confirmed=0).
+		2. Create earlier leave (27-11-2026) second (confirmed=1).
+		3. Trying to approve 30-11-2026 first fails because 27-11-2026 is pending.
+		4. Approve 27-11-2026.
+		5. Approve 30-11-2026 -> succeeds without confirmation error and auto-generates sandwich leave.
+		"""
+		l_later = self._create_leave_application(
+			"Casual Leave", "2026-11-30", "2026-11-30", "Later Leave 30 Nov", confirmed=0
+		)
+		l_earlier = self._create_leave_application(
+			"Casual Leave", "2026-11-27", "2026-11-27", "Earlier Leave 27 Nov", confirmed=1
+		)
+		self.assertEqual(l_earlier.custom_sandwich_detected, 1)
+
+		# Trying to approve 30-11-2026 first must block due to pending earlier leave
+		self.assertRaises(frappe.ValidationError, self._approve_doc, l_later)
+		l_later.reload()
+
+		# Approve earlier leave 27-11-2026
+		self._approve_doc(l_earlier)
+		self.assertEqual(l_earlier.docstatus, 1)
+
+		# No sandwich leave generated yet while 30-11-2026 is still pending
+		self.assertEqual(
+			frappe.db.count(
+				"Leave Application",
+				{"employee": self.employee, "custom_is_sandwich_leave": 1, "docstatus": 1},
+			),
+			0,
+		)
+
+		# Now approve 30-11-2026 -> should succeed cleanly and auto-generate sandwich leave
+		self._approve_doc(l_later)
+		self.assertEqual(l_later.docstatus, 1)
+		self.assertEqual(l_later.status, "Approved")
+		self.assertEqual(l_later.custom_sandwich_detected, 1)
+		self.assertEqual(l_later.custom_sandwich_rule_confirmed, 1)
+
+		sandwiches = frappe.get_all(
+			"Leave Application",
+			filters={"custom_parent_leave_application": l_later.name, "custom_is_sandwich_leave": 1},
+			fields=[
+				"name",
+				"from_date",
+				"to_date",
+				"total_leave_days",
+				"docstatus",
+				"custom_prior_leave_application",
+			],
+		)
+		self.assertEqual(len(sandwiches), 1)
+		self.assertEqual(str(sandwiches[0].from_date), "2026-11-28")
+		self.assertEqual(str(sandwiches[0].to_date), "2026-11-29")
+		self.assertEqual(flt(sandwiches[0].total_leave_days), 2.0)
+		self.assertEqual(sandwiches[0].docstatus, 1)
+		self.assertEqual(sandwiches[0].custom_prior_leave_application, l_earlier.name)
+
+	def test_23_reverse_creation_with_exemption_skips_sandwich_and_quota(self):
+		"""
+		When later leave (30-11-2026) is created first, and earlier leave (27-11-2026)
+		applies an exemption, approving 27-11 then 30-11 succeeds without generating
+		sandwich leaves and consumes only 1 exemption.
+		"""
+		l_later = self._create_leave_application(
+			"Casual Leave", "2026-11-30", "2026-11-30", "Later Leave 30 Nov", confirmed=0
+		)
+		l_earlier = self._create_leave_application(
+			"Casual Leave", "2026-11-27", "2026-11-27", "Earlier Leave 27 Nov Exempt", exemption=1
+		)
+
+		self._approve_doc(l_earlier)
+		self._approve_doc(l_later)
+
+		self.assertEqual(l_later.docstatus, 1)
+		self.assertEqual(l_later.status, "Approved")
+		self.assertEqual(l_later.custom_apply_sandwich_exemption, 0)
+
+		sandwiches = frappe.get_all(
+			"Leave Application",
+			filters={"employee": self.employee, "custom_is_sandwich_leave": 1, "docstatus": 1},
+		)
+		self.assertEqual(len(sandwiches), 0)
+
+		consumed = get_sandwich_exemptions_consumed(self.employee, "2026-01-01", "2026-12-31")
+		self.assertEqual(consumed, 1)

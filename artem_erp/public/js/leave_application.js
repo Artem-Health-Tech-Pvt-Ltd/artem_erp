@@ -43,11 +43,19 @@ frappe.ui.form.on("Leave Application", {
 			callback(r) {
 				if (r.message && r.message.sandwich_detected) {
 					if (
-						r.message.is_single_application_holiday &&
-						cint(r.message.exemptions_remaining) <= 0
+						(r.message.is_single_application_holiday &&
+							cint(r.message.exemptions_remaining) <= 0) ||
+						r.message.paired_leave_exemption
 					) {
 						frm.sandwich_checked = true;
 						frm.save();
+						return;
+					}
+					if (r.message.paired_leave_confirmed) {
+						frm.sandwich_checked = true;
+						frm.set_value("custom_sandwich_rule_confirmed", 1).then(() => {
+							frm.save();
+						});
 						return;
 					}
 					show_sandwich_confirmation_dialog(frm, r.message);
@@ -245,21 +253,27 @@ function show_sandwich_confirmation_dialog(frm, res) {
 			</div>
 		`;
 	} else {
-		const prior_link = frappe.utils.get_form_link(
+		const other_leave = res.prior_leave || res.subsequent_leave;
+		const other_link = frappe.utils.get_form_link(
 			"Leave Application",
-			res.prior_leave,
+			other_leave,
 			true,
-			res.prior_leave
+			other_leave
 		);
+
+		const relation_text = res.is_reverse_sandwich
+			? __("fall between this application and later leave application {0}.", [other_link])
+			: __("fall between earlier leave application {0} and this application.", [other_link]);
 
 		message_html = `
 			<div style="font-size: 13px; line-height: 1.6;">
 				<p>
 					${__("Sandwich Leave condition detected:")}<br>
-					${__(
-						"Intervening non-working days ({0} day(s): <b>{1}</b>) fall between earlier leave application {2} and this application.",
-						[days_count, dates_str, prior_link]
-					)}
+					${__("Intervening non-working days ({0} day(s): <b>{1}</b>) {2}", [
+						days_count,
+						dates_str,
+						relation_text,
+					])}
 				</p>
 				<p class="mb-0">
 					${__(

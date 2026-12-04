@@ -4,6 +4,7 @@
 import frappe
 from frappe import _
 from frappe.utils import (
+	add_days,
 	cint,
 	flt,
 	get_first_day,
@@ -443,10 +444,20 @@ def get_prior_allowed_late_entries_in_month(employee, start_of_month, up_to_date
 	return count
 
 
+def _resolve_date_window(from_date=None, up_to_date=None, lookback_days=30):
+	"""
+	Resolve (start_date, cutoff_date) for attendance penalty processing.
+	Defaults to the last `lookback_days` days up to today (or `up_to_date`).
+	"""
+	cutoff_date = getdate(up_to_date) if up_to_date else getdate()
+	start_date = getdate(from_date) if from_date else add_days(cutoff_date, -lookback_days)
+	return start_date, cutoff_date
+
+
 def get_eligible_attendance_records(up_to_date=None, from_date=None, **kwargs):
 	"""
 	Fetch Attendance records eligible for penalty processing:
-	- Attendance records in the current month (defaults to 1st of month up to today)
+	- Attendance records in the last 30 days up to today/cutoff_date (defaults to 30 days before cutoff_date through cutoff_date)
 	- Docstatus is active (docstatus < 2)
 	- Candidate for penalty or re-evaluation: status is Half Day/Absent, late_entry is enabled,
 	  custom_is_partial_day is enabled, or custom_penalty is already enabled (to remove if ineligible).
@@ -454,8 +465,7 @@ def get_eligible_attendance_records(up_to_date=None, from_date=None, **kwargs):
 	if not frappe.get_meta("Attendance").has_field("custom_penalty"):
 		return []
 
-	cutoff_date = getdate(up_to_date) if up_to_date else getdate()
-	start_date = getdate(from_date) if from_date else get_first_day(cutoff_date)
+	start_date, cutoff_date = _resolve_date_window(from_date=from_date, up_to_date=up_to_date)
 
 	filters = {
 		"docstatus": ["<", 2],
@@ -543,8 +553,7 @@ def process_attendance_penalties(up_to_date=None, from_date=None, **kwargs):
 	processed_records = []
 
 	# Clean up any cancelled Attendance records (docstatus = 2) that still have custom_penalty = 1
-	cutoff_date = getdate(up_to_date) if up_to_date else getdate()
-	start_date = getdate(from_date) if from_date else get_first_day(cutoff_date)
+	start_date, cutoff_date = _resolve_date_window(from_date=from_date, up_to_date=up_to_date)
 	cancelled_penalized = frappe.get_all(
 		"Attendance",
 		filters={

@@ -2,14 +2,16 @@
 # For license information, please see license.txt
 
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import frappe
 from frappe import _
 from frappe.utils import (
+	add_days,
 	cint,
 	flt,
 	get_datetime,
+	get_first_day,
 	get_time,
 	getdate,
 )
@@ -38,11 +40,25 @@ except ImportError:
 		return None, None
 
 
+def _resolve_date_window(from_date=None, up_to_date=None, lookback_days=30):
+	"""
+	Resolve (start_date, cutoff_date) for delayed check-in processing.
+	Defaults to the last `lookback_days` days up to today (or `up_to_date`).
+	"""
+	cutoff_date = getdate(up_to_date) if up_to_date else getdate()
+	start_date = getdate(from_date) if from_date else add_days(cutoff_date, -lookback_days)
+	return start_date, cutoff_date
+
+
 @frappe.whitelist()
-def process_delayed_employee_checkins():
+def process_delayed_employee_checkins(
+	from_date: str | date | None = None,
+	up_to_date: str | date | None = None,
+):
 	"""
 	Hourly scheduled task (hourly_long) to process delayed/late-uploaded Employee Checkin
-	records and update existing Attendance records instead of skipping them.
+	records from the last 30 days up to today and update existing Attendance records
+	instead of skipping them.
 
 	1. Identifies Employee Checkin records uploaded after Attendance was marked.
 	2. Disables the skip_auto_attendance flag on those late check-in records.
@@ -51,11 +67,13 @@ def process_delayed_employee_checkins():
 	   creating duplicate Attendance records.
 	"""
 	try:
+		start_date, cutoff_date = _resolve_date_window(from_date=from_date, up_to_date=up_to_date)
+
 		# 1. Resolve shifts for unlinked checkins that might be missing shift details
-		resolve_unassigned_checkin_shifts()
+		resolve_unassigned_checkin_shifts(from_date=start_date, up_to_date=cutoff_date)
 
 		# 2. Find candidate late-uploaded check-in records
-		candidates = get_delayed_checkin_candidates()
+		candidates = get_delayed_checkin_candidates(from_date=start_date, up_to_date=cutoff_date)
 		if not candidates:
 			return {
 				"success": True,
@@ -124,17 +142,23 @@ def process_delayed_employee_checkins():
 		}
 
 
-def resolve_unassigned_checkin_shifts():
+def resolve_unassigned_checkin_shifts(from_date=None, up_to_date=None):
 	"""
-	Ensures unlinked Employee Checkin records with missing shift details
-	have their shift resolved if an active Shift Assignment exists.
+	Ensures unlinked Employee Checkin records with missing shift details within
+	the configured date window (default: last 30 days up to today) have their
+	shift resolved if an active Shift Assignment exists.
 	"""
+	start_date, cutoff_date = _resolve_date_window(from_date=from_date, up_to_date=up_to_date)
+	window_start = f"{add_days(start_date, -1)} 00:00:00"
+	window_end = f"{add_days(cutoff_date, 1)} 23:59:59"
+
 	try:
 		unassigned = frappe.db.get_all(
 			"Employee Checkin",
 			filters=[
 				["attendance", "in", ["", None]],
 				["shift", "in", ["", None]],
+				["time", "between", [window_start, window_end]],
 			],
 			fields=["name", "employee", "time"],
 		)
@@ -209,15 +233,18 @@ def get_assigned_shifts_for_employee(employee: str, attendance_date) -> list[str
 	return shifts
 
 
-def get_delayed_checkin_candidates():
+def get_delayed_checkin_candidates(from_date=None, up_to_date=None):
 	"""
-	Identifies Employee Checkin records that were uploaded after Attendance
+	Identifies Employee Checkin records from the last 30 days up to today
+	(or within [from_date, up_to_date]) that were uploaded after Attendance
 	was already marked for the corresponding date, or where Attendance already
 	exists and the checkin is unlinked / marked skip_auto_attendance = 1.
 
 	Only check-ins associated with shifts assigned to the employee are considered;
 	check-ins from off-shift periods (offshift = 1) or unassigned shifts are ignored.
 	"""
+	start_date, cutoff_date = _resolve_date_window(from_date=from_date, up_to_date=up_to_date)
+
 	query = """
 		SELECT
 			ec.name AS checkin_name,
@@ -244,6 +271,7 @@ def get_delayed_checkin_candidates():
 		INNER JOIN `tabAttendance` att
 			ON att.employee = ec.employee
 			AND att.docstatus < 2
+			AND att.attendance_date BETWEEN %(start_date)s AND %(cutoff_date)s
 			AND att.attendance_date = CASE
 				WHEN ec.shift_start IS NOT NULL THEN DATE(ec.shift_start)
 				ELSE DATE(ec.time)
@@ -265,7 +293,11 @@ def get_delayed_checkin_candidates():
 		ORDER BY ec.employee, att.attendance_date, ec.time ASC
 	"""
 	try:
-		candidates = frappe.db.sql(query, as_dict=True)
+		candidates = frappe.db.sql(
+			query,
+			{"start_date": start_date, "cutoff_date": cutoff_date},
+			as_dict=True,
+		)
 	except Exception as err:
 		frappe.log_error(
 			title="Delayed Attendance: Candidate Query Failed",
@@ -463,6 +495,7 @@ def process_single_attendance_delayed_checkins(
 	late_entry = calculated["late_entry"]
 	early_exit = calculated["early_exit"]
 	penalty_val = cint(getattr(att_doc, "custom_penalty", 0))
+	prev_penalty = penalty_val
 
 	# Priority 1: Approved Full-Day Leave Application
 	if is_full_day_leave or att_doc.status == "On Leave":
@@ -533,6 +566,8 @@ def process_single_attendance_delayed_checkins(
 		try:
 			from artem_erp.doc_events.attendance import apply_partial_day_to_attendance
 
+			if hasattr(att_doc, "custom_penalty"):
+				att_doc.custom_penalty = penalty_val
 			apply_partial_day_to_attendance(att_doc)
 			# Refresh penalty_val after applying partial-day adjustments
 			if hasattr(att_doc, "custom_penalty"):
@@ -546,6 +581,20 @@ def process_single_attendance_delayed_checkins(
 					f"{err!s}\n\nTraceback:\n{frappe.get_traceback()}"
 				),
 			)
+
+	penalty_val, penalty_status, penalty_comment = _evaluate_delayed_attendance_penalty(
+		att_doc,
+		prev_penalty=prev_penalty,
+		is_full_day_leave=is_full_day_leave,
+		approved_att_req=approved_att_req,
+		is_half_day_leave=is_half_day_leave,
+	)
+	if penalty_status:
+		att_doc.status = penalty_status
+		if att_doc.status == "Half Day" and half_day_status is None:
+			half_day_status = "Present"
+	if hasattr(att_doc, "custom_penalty"):
+		att_doc.custom_penalty = penalty_val
 
 	# Calculate overtime if applicable
 	overtime_values = {}
@@ -642,6 +691,8 @@ def process_single_attendance_delayed_checkins(
 				", ".join(delayed_names)
 			),
 		)
+		if penalty_comment:
+			att_doc.add_comment("Comment", text=penalty_comment)
 	except Exception as err:
 		frappe.log_error(
 			title=f"Delayed Attendance: Comment Creation Failed for {attendance_name}",
@@ -652,6 +703,162 @@ def process_single_attendance_delayed_checkins(
 		frappe.db.commit()  # nosemgrep
 
 	return True
+
+
+def _evaluate_delayed_attendance_penalty(
+	att_doc,
+	prev_penalty: int,
+	is_full_day_leave: bool,
+	approved_att_req,
+	is_half_day_leave: bool,
+) -> tuple[int, str | None, str | None]:
+	"""
+	Evaluate custom_penalty and return (penalty_val, penalty_status, reason_comment)
+	after delayed check-in recalculation and partial-day adjustments.
+	"""
+	if not frappe.get_meta("Attendance").has_field("custom_penalty"):
+		return 0, None, None
+
+	apply_attendance_penalty = 0
+	apply_late_entry_penalty = 0
+	allowed_late_entries_per_month = 0
+	if frappe.db.exists("DocType", "Artem Setting"):
+		settings = frappe.get_cached_doc("Artem Setting")
+		apply_attendance_penalty = cint(settings.get("apply_attendance_penalty"))
+		apply_late_entry_penalty = cint(settings.get("apply_late_entry_penalty"))
+		allowed_late_entries_per_month = cint(settings.get("allowed_late_entries_per_month"))
+
+	# Priority 1 & 2: Full-Day Leave or Attendance Request
+	if is_full_day_leave or att_doc.status == "On Leave":
+		comment = (
+			_("Attendance penalty removed: Covered by approved Full-Day Leave.") if prev_penalty else None
+		)
+		return 0, None, comment
+
+	if approved_att_req:
+		comment = (
+			_("Attendance penalty removed: Covered by approved Attendance Request.") if prev_penalty else None
+		)
+		return 0, None, comment
+
+	from artem_erp.scheduler_events.attendance_penalty import (
+		determine_penalty_status,
+		get_prior_allowed_late_entries_in_month,
+		is_half_day_leave_hours_completed,
+		is_late_arrival_covered,
+		is_working_hours_completed,
+	)
+
+	# Priority 3: Half-Day Leave
+	if is_half_day_leave or (att_doc.status == "Half Day" and getattr(att_doc, "leave_type", None)):
+		if not is_half_day_leave_hours_completed(att_doc):
+			if apply_attendance_penalty:
+				penalty_status = "Absent"
+				return (
+					1,
+					penalty_status,
+					_(
+						"Attendance penalty applied: Working hours not completed for Half Day Leave; marked as {0}."
+					).format(penalty_status),
+				)
+			return prev_penalty, None, None
+		comment = (
+			_("Attendance penalty removed: Working hours completed for Half Day Leave.")
+			if prev_penalty
+			else None
+		)
+		return 0, None, comment
+
+	# Partial Day Leave
+	if cint(getattr(att_doc, "custom_is_partial_day", 0)):
+		partial_duration = cint(getattr(att_doc, "custom_partial_day_duration", 0))
+		partial_type = getattr(att_doc, "custom_partial_day_type", None)
+		if not is_working_hours_completed(att_doc, partial_day_duration=partial_duration):
+			if apply_attendance_penalty:
+				penalty_status = determine_penalty_status(att_doc, partial_day_duration=partial_duration)
+				return (
+					1,
+					penalty_status,
+					_(
+						"Attendance penalty applied: Adjusted working hours not completed after Partial Day Leave ({0} mins); marked as {1}."
+					).format(partial_duration, penalty_status),
+				)
+			return prev_penalty, None, None
+
+		if (
+			cint(att_doc.late_entry)
+			and apply_late_entry_penalty
+			and not is_late_arrival_covered(att_doc, partial_type, partial_duration)
+		):
+			month_start = get_first_day(att_doc.attendance_date)
+			prior_allowed = get_prior_allowed_late_entries_in_month(
+				att_doc.employee,
+				month_start,
+				up_to_date=att_doc.attendance_date,
+				exclude_names=[att_doc.name],
+			)
+			if prior_allowed >= allowed_late_entries_per_month:
+				penalty_status = determine_penalty_status(att_doc, partial_day_duration=partial_duration)
+				return (
+					1,
+					penalty_status,
+					_(
+						"Attendance penalty applied: Late entry exceeded Partial Day allowance and monthly allowed limit of {0}; marked as {1}."
+					).format(allowed_late_entries_per_month, penalty_status),
+				)
+
+		comment = (
+			_("Attendance penalty removed: Working hours completed after Partial Day Leave.")
+			if prev_penalty
+			else None
+		)
+		return 0, None, comment
+
+	# Priority 4: Normal check-in/check-out
+	if not is_working_hours_completed(att_doc):
+		if apply_attendance_penalty:
+			penalty_status = (
+				att_doc.status
+				if att_doc.status in ("Half Day", "Absent")
+				else determine_penalty_status(att_doc)
+			)
+			if flt(att_doc.working_hours) <= 0:
+				return (
+					1,
+					penalty_status,
+					_(
+						"Attendance penalty applied: No Punch records or missing punch-in/ punch-out; 0 working hours; marked as {0}."
+					).format(penalty_status),
+				)
+			return (
+				1,
+				penalty_status,
+				_(
+					"Attendance penalty applied: Minimum required working hours not completed (you have worked {0} hrs); marked as {1}."
+				).format(flt(att_doc.working_hours), penalty_status),
+			)
+		return prev_penalty, None, None
+
+	if cint(att_doc.late_entry) and apply_late_entry_penalty:
+		month_start = get_first_day(att_doc.attendance_date)
+		prior_allowed = get_prior_allowed_late_entries_in_month(
+			att_doc.employee,
+			month_start,
+			up_to_date=att_doc.attendance_date,
+			exclude_names=[att_doc.name],
+		)
+		if prior_allowed >= allowed_late_entries_per_month:
+			penalty_status = determine_penalty_status(att_doc)
+			return (
+				1,
+				penalty_status,
+				_(
+					"Attendance penalty applied: Late entry exceeded monthly allowed limit of {0}; marked as {1}."
+				).format(allowed_late_entries_per_month, penalty_status),
+			)
+
+	comment = _("Attendance penalty removed: Working hours completed.") if prev_penalty else None
+	return 0, None, comment
 
 
 def get_all_shift_logs(employee: str, shift: str | None, attendance_date, target_shift_start=None) -> list:
