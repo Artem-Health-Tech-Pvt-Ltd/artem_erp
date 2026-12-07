@@ -424,3 +424,46 @@ class CustomAsset(Asset):
 		else:
 			# Auto status based on custodian
 			self.custom_asset_status = "Assigned" if self.custodian else "In Stock"
+
+
+@frappe.whitelist()
+def get_category_specifications_for_list(asset_category, asset_names=None):
+	"""Return ordered specification columns for an Asset Category and batch values for visible Assets."""
+	frappe.has_permission("Asset Category", "read", throw=True)
+	frappe.has_permission("Asset", "read", throw=True)
+
+	if not asset_category or not frappe.db.exists("Asset Category", asset_category):
+		return {"columns": [], "values": {}}
+
+	columns = frappe.get_all(
+		"Asset Category Specification",
+		filters={"parent": asset_category, "parenttype": "Asset Category"},
+		fields=["spec_name", "data_type", "is_mandatory"],
+		order_by="idx asc",
+	)
+
+	if not columns:
+		return {"columns": [], "values": {}}
+
+	if isinstance(asset_names, str):
+		asset_names = frappe.parse_json(asset_names)
+
+	asset_names = [a for a in (asset_names or []) if a]
+	values = {}
+
+	if asset_names:
+		spec_names = [col["spec_name"] for col in columns if col.get("spec_name")]
+		if spec_names:
+			spec_rows = frappe.get_all(
+				"Asset Specification",
+				filters={
+					"parenttype": "Asset",
+					"parent": ["in", asset_names],
+					"spec_name": ["in", spec_names],
+				},
+				fields=["parent", "spec_name", "value"],
+			)
+			for row in spec_rows:
+				values.setdefault(row["parent"], {})[row["spec_name"]] = row.get("value")
+
+	return {"columns": columns, "values": values}
