@@ -76,7 +76,7 @@ class CustomSalaryStructureAssignment(SalaryStructureAssignment):
 		overrides = self.get_active_salary_component_overrides()
 		evaluated_components = []
 
-		for _pass in range(3):
+		for _pass in range(max(len(rows), 1)):
 			prev_snapshot = {r.abbr: data.get(r.abbr) for r in rows if r.abbr}
 			evaluated_components = []
 
@@ -87,6 +87,8 @@ class CustomSalaryStructureAssignment(SalaryStructureAssignment):
 
 				try:
 					if condition and not _safe_eval(condition, COMPONENT_EVAL_GLOBALS.copy(), data):
+						if struct_row.abbr:
+							data[struct_row.abbr] = 0.0
 						continue
 
 					if struct_row.salary_component in overrides:

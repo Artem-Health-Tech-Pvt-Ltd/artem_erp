@@ -268,7 +268,7 @@
 						}),
 					})
 						.then(function(res) {
-							return res.ok ? res.json() : null;
+							return res.ok ? res.json() : Promise.reject(res);
 						})
 						.then(function(data) {
 							var list = (data && data.message) || [];
