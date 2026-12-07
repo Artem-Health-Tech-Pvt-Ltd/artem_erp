@@ -37,6 +37,7 @@ class SalaryBreakupReport:
 			posting_date=frappe.flags.posting_date if frappe.flags.in_test else None,
 			ignore_permissions=True,
 		)
+		self.recalculate_dependent_components()
 		self.net_pay = self.salary_slip.net_pay
 		self.gross_pay = self.salary_slip.gross_pay
 		self.payroll_frequency = self.salary_slip.payroll_frequency
@@ -52,6 +53,7 @@ class SalaryBreakupReport:
 		self.deduction_components = []
 		self.tax_components = []
 		self.employer_contribution_components = []
+		self.additional_salary_components = []
 		self.total_net_earnings = []
 		self.total_gross_earnings = []
 		self.ctc_row = []
@@ -69,6 +71,125 @@ class SalaryBreakupReport:
 				),
 				title=_("CTC Missing for Employee"),
 			)
+
+	def recalculate_dependent_components(self, max_iterations: int = 10):
+		"""Re-evaluate salary components iteratively until amounts converge.
+
+		Standard Salary Structure evaluation runs a single sequential pass, so a
+		component whose formula references another component listed below it (or
+		in deductions / employer contributions) initially sees 0. Iterating until
+		fixed point ensures dependent components resolve using final values
+		regardless of component sequence.
+		"""
+		if not self.salary_slip:
+			return
+
+		ssa_doc = (
+			self.salary_slip._get_ssa_doc()
+			if hasattr(self.salary_slip, "_get_ssa_doc")
+			else frappe.get_cached_doc("Salary Structure Assignment", self.salary_structure_assignment)
+		)
+		salary_structure = frappe.get_cached_doc("Salary Structure", self.salary_structure)
+
+		def snapshot_evaluated_amounts(evaluated):
+			return {
+				(comp_type, row.salary_component): flt(row.default_amount)
+				for comp_type in ("earnings", "deductions", "employer_contributions")
+				for row in evaluated.get(comp_type, [])
+			}
+
+		def snapshot_slip_amounts():
+			return {
+				(row.parentfield, row.salary_component, row.additional_salary or ""): flt(row.amount)
+				for row in (self.salary_slip.earnings or []) + (self.salary_slip.deductions or [])
+			}
+
+		# 1. Converge SSA-evaluated components (earnings, deductions, employer_contributions)
+		evaluated_components = getattr(self.salary_slip, "_evaluated_components", None)
+		prev_evaluated_snapshot = (
+			snapshot_evaluated_amounts(evaluated_components) if evaluated_components is not None else None
+		)
+		prev_abbr_values = (
+			{
+				row.abbr: flt(row.default_amount)
+				for comp_type in ("earnings", "deductions", "employer_contributions")
+				for row in evaluated_components.get(comp_type, [])
+				if row.abbr
+			}
+			if evaluated_components is not None
+			else {}
+		)
+
+		for _iteration in range(max_iterations):
+			eval_data = ssa_doc._get_component_eval_context()
+			eval_data.update(prev_abbr_values)
+
+			earnings_rows = ssa_doc._evaluate_component_table(
+				salary_structure.get("earnings") or [], eval_data
+			)
+			eval_data["gross_pay"] = sum(
+				flt(r.default_amount)
+				for r in earnings_rows
+				if not r.statistical_component and not r.do_not_include_in_total
+			)
+			deductions_rows = ssa_doc._evaluate_component_table(
+				salary_structure.get("deductions") or [], eval_data
+			)
+			employer_rows = ssa_doc._evaluate_component_table(
+				salary_structure.get("employer_contributions") or [], eval_data
+			)
+
+			evaluated_components = frappe._dict(
+				earnings=earnings_rows,
+				deductions=deductions_rows,
+				employer_contributions=employer_rows,
+			)
+			curr_snapshot = snapshot_evaluated_amounts(evaluated_components)
+			if curr_snapshot == prev_evaluated_snapshot:
+				break
+
+			prev_evaluated_snapshot = curr_snapshot
+			prev_abbr_values = {
+				row.abbr: flt(row.default_amount)
+				for comp_type in ("earnings", "deductions", "employer_contributions")
+				for row in evaluated_components.get(comp_type, [])
+				if row.abbr
+			}
+
+		self.salary_slip._evaluated_components = evaluated_components
+
+		# 2. Converge Salary Slip earnings & deductions with employer contribution abbrs in context
+		employer_abbr_values = {
+			row.abbr: flt(row.default_amount)
+			for row in evaluated_components.get("employer_contributions", [])
+			if row.abbr
+		}
+
+		orig_get_data_for_eval = self.salary_slip.get_data_for_eval
+
+		def get_data_for_eval_with_employer_contributions():
+			data, default_data = orig_get_data_for_eval()
+			for abbr, amt in employer_abbr_values.items():
+				data[abbr] = amt
+				default_data[abbr] = amt
+			return data, default_data
+
+		self.salary_slip.get_data_for_eval = get_data_for_eval_with_employer_contributions
+		try:
+			prev_slip_snapshot = snapshot_slip_amounts()
+			slip_changed = False
+			for _iteration in range(max_iterations):
+				self.salary_slip.calculate_net_pay(skip_tax_breakup_computation=True)
+				curr_slip_snapshot = snapshot_slip_amounts()
+				if curr_slip_snapshot == prev_slip_snapshot:
+					break
+				slip_changed = True
+				prev_slip_snapshot = curr_slip_snapshot
+
+			if slip_changed:
+				self.salary_slip.calculate_net_pay(skip_tax_breakup_computation=False)
+		finally:
+			self.salary_slip.get_data_for_eval = orig_get_data_for_eval
 
 	def get_data(self):
 		self.set_salary_component_details()
@@ -88,6 +209,7 @@ class SalaryBreakupReport:
 			+ self.employer_contribution_components
 			+ self.total_net_earnings
 			+ self.total_gross_earnings
+			+ self.additional_salary_components
 			+ self.ctc_row
 		)
 
@@ -286,26 +408,42 @@ class SalaryBreakupReport:
 			component["percent_of_ctc"] = self.calculate_percent_of_ctc(component.get("annual", 0))
 
 	def separate_salary_components_by_type(self):
+		self.additional_salary_components = [
+			component for component in self.salary_components if component.get("is_additional_salary")
+		]
+		for component in self.additional_salary_components:
+			component["indent"] = 0
+
 		self.earning_components = [
-			component for component in self.salary_components if component.get("component_type") == "earnings"
+			component
+			for component in self.salary_components
+			if component.get("component_type") == "earnings" and not component.get("is_additional_salary")
 		]
 		self.deduction_components = [
 			component
 			for component in self.salary_components
-			if component.get("component_type") == "deductions" and not component.get("is_tax_component")
+			if component.get("component_type") == "deductions"
+			and not component.get("is_tax_component")
+			and not component.get("is_additional_salary")
 		]
 		self.tax_components = [
-			component for component in self.salary_components if component.get("is_tax_component")
+			component
+			for component in self.salary_components
+			if component.get("is_tax_component") and not component.get("is_additional_salary")
 		]
 		self.employer_contribution_components = [
 			component
 			for component in self.salary_components
 			if component.get("component_type") == "employer_contributions"
+			and not component.get("is_additional_salary")
 		]
 
 	def set_abbr_type_and_formula(self):
 		for component in (
-			self.earning_components + self.deduction_components + self.employer_contribution_components
+			self.earning_components
+			+ self.deduction_components
+			+ self.employer_contribution_components
+			+ self.additional_salary_components
 		):
 			component["salary_component"] = f"{component.get('salary_component')} ({component.get('abbr')})"
 			if component.get("is_additional_salary"):
@@ -351,8 +489,16 @@ class SalaryBreakupReport:
 	def set_net_and_gross_earning_rows(self):
 		has_additional_salary = any(c.get("is_additional_salary") for c in self.salary_components)
 		if has_additional_salary:
-			earning_rows = [c for c in self.earning_components if not c.get("bold")]
-			deduction_rows = [c for c in self.deduction_components if not c.get("bold")]
+			additional_earning_rows = [
+				c for c in self.additional_salary_components if c.get("component_type") == "earnings"
+			]
+			additional_deduction_rows = [
+				c for c in self.additional_salary_components if c.get("component_type") == "deductions"
+			]
+			earning_rows = [c for c in self.earning_components if not c.get("bold")] + additional_earning_rows
+			deduction_rows = [
+				c for c in self.deduction_components if not c.get("bold")
+			] + additional_deduction_rows
 			tax_rows = [c for c in self.tax_components if not c.get("bold")]
 
 			self.gross_pay = sum(flt(c.get("per_cycle") or 0) for c in earning_rows)
