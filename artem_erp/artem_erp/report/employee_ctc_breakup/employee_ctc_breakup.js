@@ -68,9 +68,26 @@ frappe.query_reports["Employee CTC Breakup"] = {
 	onload: async function (report) {
 		if (report.get_filter_value("employee")) return;
 
-		const employee = await hrms.get_current_employee();
-		if (!employee) return;
-		report.set_filter_value("employee", employee);
+		const r = await frappe.db.get_value("Employee", { user_id: frappe.session.user }, [
+			"name",
+			"company",
+		]);
+		const employee = r?.message;
+		if (!employee?.name) return;
+
+		report._no_refresh = true;
+		if (employee.company) {
+			const company_filter = report.get_filter("company");
+			if (company_filter) {
+				await company_filter.set_value(employee.company);
+			}
+		}
+
+		const employee_filter = report.get_filter("employee");
+		if (employee_filter) {
+			await employee_filter.set_value(employee.name);
+		}
+		report._no_refresh = true;
 	},
 	formatter: function (value, row, column, data, default_formatter) {
 		if (column.fieldname === "per_cycle" && data?.is_additional_salary) {

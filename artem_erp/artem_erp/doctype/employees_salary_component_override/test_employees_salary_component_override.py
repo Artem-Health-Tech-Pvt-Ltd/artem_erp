@@ -272,3 +272,192 @@ class TestEmployeesSalaryComponentOverride(IntegrationTestCase):
 			comments[0].content,
 		)
 		self.assertIn("Testing cancellation comment", comments[0].content)
+
+	def test_submit_preserves_cancelled_ssa_base(self):
+		"""Ensures future-dated override keeps old SSA submitted, and same-date override preserves cancelled SSA base."""
+		emp = "ETPL0004"
+		comp = "Equilym Technologies Private Limited"
+		ss_name = "ETPL - Updated Salary Structure 2026"
+		if not frappe.db.exists("Employee", emp) or not frappe.db.exists("Salary Structure", ss_name):
+			return
+
+		# Deactivate any existing active override for this employee/structure so test is isolated
+		for existing in frappe.get_all(
+			"Employees Salary Component Override",
+			filters={"employee": emp, "salary_structure": ss_name, "docstatus": 1, "is_active": 1},
+			pluck="name",
+		):
+			frappe.db.set_value("Employees Salary Component Override", existing, "is_active", 0)
+
+		# Case 1: effective_from_date > old_ssa.from_date -> old_ssa stays submitted, new_ssa created
+		ssa1 = frappe.new_doc("Salary Structure Assignment")
+		ssa1.employee = emp
+		ssa1.company = comp
+		ssa1.salary_structure = ss_name
+		ssa1.from_date = "2027-01-01"
+		ssa1.base = 17865.0
+		ssa1.ctc = 240000.0
+		ssa1.income_tax_slab = "Tax Regime Slabs with 87A Rebate (AY 2026-27)"
+		ssa1.flags.ignore_permissions = True
+		ssa1.flags.ignore_validate = True
+		ssa1.flags.ignore_mandatory = True
+		ssa1.insert()
+		ssa1.db_set("docstatus", 1)
+
+		doc1 = frappe.new_doc("Employees Salary Component Override")
+		doc1.employee = emp
+		doc1.company = comp
+		doc1.salary_structure = ss_name
+		doc1.salary_structure_assignment = ssa1.name
+		doc1.effective_from_date = "2027-02-01"
+		doc1.is_active = 1
+		doc1.append(
+			"override_details",
+			{
+				"salary_component": "Basic Salary",
+				"abbr": "BS",
+				"component_type": "Earning",
+				"structure_amount": 14000.0,
+				"override_amount": 15500.0,
+				"difference_amount": 1500.0,
+			},
+		)
+		doc1.flags.ignore_permissions = True
+		doc1.insert()
+		doc1.submit()
+
+		ssa1.reload()
+		doc1.reload()
+		self.assertEqual(ssa1.docstatus, 1)
+		self.assertEqual(flt(ssa1.base), 17865.0)
+		self.assertEqual(doc1.salary_structure_assignment, ssa1.name)
+		self.assertTrue(doc1.overridden_salary_structure_assignment)
+
+		new_ssa1 = frappe.get_doc("Salary Structure Assignment", doc1.overridden_salary_structure_assignment)
+		self.assertEqual(new_ssa1.docstatus, 1)
+		self.assertIsNone(new_ssa1.amended_from)
+		self.assertEqual(flt(new_ssa1.base), 17636.25)
+
+		new_comments = frappe.get_all(
+			"Comment",
+			filters={
+				"reference_doctype": "Salary Structure Assignment",
+				"reference_name": new_ssa1.name,
+				"comment_type": "Comment",
+			},
+			fields=["content"],
+		)
+		self.assertEqual(len(new_comments), 1)
+		self.assertIn(
+			"Created automatically upon submission of Employees Salary Component Override",
+			new_comments[0].content,
+		)
+
+		# Cancelling future-dated override cancels new_ssa1 and leaves ssa1 submitted
+		doc1.cancel()
+		ssa1.reload()
+		new_ssa1.reload()
+		self.assertEqual(ssa1.docstatus, 1)
+		self.assertEqual(new_ssa1.docstatus, 2)
+
+		# Case 2: effective_from_date == old_ssa.from_date -> old_ssa is cancelled with original base preserved
+		ssa2 = frappe.new_doc("Salary Structure Assignment")
+		ssa2.employee = emp
+		ssa2.company = comp
+		ssa2.salary_structure = ss_name
+		ssa2.from_date = "2027-03-01"
+		ssa2.base = 17865.0
+		ssa2.ctc = 240000.0
+		ssa2.income_tax_slab = "Tax Regime Slabs with 87A Rebate (AY 2026-27)"
+		ssa2.flags.ignore_permissions = True
+		ssa2.flags.ignore_validate = True
+		ssa2.flags.ignore_mandatory = True
+		ssa2.insert()
+		ssa2.db_set("docstatus", 1)
+
+		doc2 = frappe.new_doc("Employees Salary Component Override")
+		doc2.employee = emp
+		doc2.company = comp
+		doc2.salary_structure = ss_name
+		doc2.salary_structure_assignment = ssa2.name
+		doc2.effective_from_date = "2027-03-01"
+		doc2.is_active = 1
+		doc2.append(
+			"override_details",
+			{
+				"salary_component": "Basic Salary",
+				"abbr": "BS",
+				"component_type": "Earning",
+				"structure_amount": 14000.0,
+				"override_amount": 15500.0,
+				"difference_amount": 1500.0,
+			},
+		)
+		doc2.flags.ignore_permissions = True
+		doc2.insert()
+		doc2.submit()
+
+		ssa2.reload()
+		doc2.reload()
+		self.assertEqual(ssa2.docstatus, 2)
+		self.assertEqual(flt(ssa2.base), 17865.0)
+		new_ssa2 = frappe.get_doc("Salary Structure Assignment", doc2.overridden_salary_structure_assignment)
+		self.assertEqual(new_ssa2.docstatus, 1)
+		self.assertEqual(new_ssa2.amended_from, ssa2.name)
+		self.assertEqual(flt(new_ssa2.base), 17636.25)
+
+	def test_forward_reference_hra_ab_ctc_consistency(self):
+		"""Ensures forward-referenced earnings (HRA referencing AB) resolve accurately for CTC and override base."""
+		emp = "ETPL0004"
+		comp = "Equilym Technologies Private Limited"
+		ss_name = "ETPL - Updated Salary Structure 2026"
+		if not frappe.db.exists("Employee", emp) or not frappe.db.exists("Salary Structure", ss_name):
+			return
+
+		for existing in frappe.get_all(
+			"Employees Salary Component Override",
+			filters={"employee": emp, "salary_structure": ss_name, "docstatus": 1, "is_active": 1},
+			pluck="name",
+		):
+			frappe.db.set_value("Employees Salary Component Override", existing, "is_active", 0)
+
+		ssa = frappe.new_doc("Salary Structure Assignment")
+		ssa.employee = emp
+		ssa.company = comp
+		ssa.salary_structure = ss_name
+		ssa.from_date = "2026-05-01"
+		ssa.base = 17865.0
+		ssa.income_tax_slab = "Tax Regime Slabs with 87A Rebate (AY 2026-27)"
+		ssa.flags.ignore_permissions = True
+		ssa.insert()
+		ssa.submit()
+
+		# With two-pass evaluation, HRA sees AB=2800 -> HRA=1065, Gross=17865, CTC=240000
+		self.assertEqual(flt(ssa.ctc), 240000.0)
+
+		doc = frappe.new_doc("Employees Salary Component Override")
+		doc.employee = emp
+		doc.company = comp
+		doc.salary_structure = ss_name
+		doc.salary_structure_assignment = ssa.name
+		doc.effective_from_date = "2026-06-01"
+		doc.is_active = 1
+		doc.append(
+			"override_details",
+			{
+				"salary_component": "Basic Salary",
+				"abbr": "BS",
+				"component_type": "Earning",
+				"structure_amount": 14000.0,
+				"override_amount": 16000.0,
+				"difference_amount": 2000.0,
+			},
+		)
+		doc.flags.ignore_permissions = True
+		doc.insert()
+		doc.submit()
+
+		doc.reload()
+		new_ssa = frappe.get_doc("Salary Structure Assignment", doc.overridden_salary_structure_assignment)
+		self.assertEqual(flt(new_ssa.base), 17560.0)
+		self.assertEqual(flt(new_ssa.ctc), 240000.0)

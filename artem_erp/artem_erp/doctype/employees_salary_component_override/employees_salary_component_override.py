@@ -49,6 +49,8 @@ class EmployeesSalaryComponentOverride(Document):
 					self.salary_structure = details.get("salary_structure")
 				if not self.company:
 					self.company = details.get("company")
+				if not self.effective_from_date and details.get("from_date"):
+					self.effective_from_date = details.get("from_date")
 
 		if not self.salary_structure_assignment:
 			frappe.throw(
@@ -180,7 +182,12 @@ class EmployeesSalaryComponentOverride(Document):
 			)
 
 		# 1. Calculate the Base Amount = (CTC / 12) - EPFC - EESIC
-		ctc = flt(old_ssa.ctc)
+		# Re-evaluate CTC on a copy of old_ssa (with two-pass formula resolution)
+		# so assignments saved prior to multi-pass evaluation still yield the true CTC.
+		ctc_eval_ssa = frappe.copy_doc(old_ssa)
+		ctc_eval_ssa.flags.ignore_overrides = True
+		ctc_eval_ssa.calculate_ctc_and_gross()
+		ctc = flt(ctc_eval_ssa.ctc) or flt(old_ssa.ctc)
 		if ctc <= 0:
 			frappe.throw(
 				_(
@@ -190,59 +197,88 @@ class EmployeesSalaryComponentOverride(Document):
 
 		base_amount, epfc, eesic = self.calculate_overridden_base_amount(old_ssa, ctc)
 
-		# 2. Cancel the Existing Salary Structure Assignment
-		if old_ssa.docstatus == 1:
-			old_ssa.ignore_linked_doctypes = ["Employees Salary Component Override"]
-			old_ssa.flags.ignore_permissions = True
-			old_ssa.cancel()
+		is_future_effective = bool(
+			self.effective_from_date and getdate(self.effective_from_date) > getdate(old_ssa.from_date)
+		)
 
-		# Preserve prior assignment for earlier periods if override starts in the future
-		if self.effective_from_date and getdate(self.effective_from_date) > getdate(old_ssa.from_date):
-			prior_ssa = frappe.copy_doc(old_ssa)
-			prior_ssa.docstatus = 0
-			prior_ssa.amended_from = None
-			prior_ssa.from_date = old_ssa.from_date
-			prior_ssa.custom_is_override_salary_structure_component = 0
-			prior_ssa.custom_employees_salary_component_override = None
-			prior_ssa.flags.ignore_permissions = True
-			prior_ssa.insert()
-			prior_ssa.submit()
-
-		# 3. Create an Amended Salary Structure Assignment
-		new_ssa = frappe.copy_doc(old_ssa)
-		new_ssa.docstatus = 0
-		new_ssa.amended_from = old_ssa.name
-		if self.effective_from_date:
+		if is_future_effective:
+			# 2. Keep old_ssa submitted for earlier periods; create a new assignment from effective_from_date
+			new_ssa = frappe.copy_doc(old_ssa)
+			new_ssa.docstatus = 0
+			new_ssa.amended_from = None
 			new_ssa.from_date = self.effective_from_date
-		new_ssa.base = base_amount
-		new_ssa.custom_is_override_salary_structure_component = 1
-		new_ssa.custom_employees_salary_component_override = self.name
-		new_ssa.flags.ignore_permissions = True
-		new_ssa.insert()
-		new_ssa.submit()
+			new_ssa.base = base_amount
+			new_ssa.custom_is_override_salary_structure_component = 1
+			new_ssa.custom_employees_salary_component_override = self.name
+			new_ssa.flags.ignore_permissions = True
+			new_ssa.insert()
+			new_ssa.submit()
+		else:
+			# 2. Cancel the Existing Salary Structure Assignment when effective date <= old from_date
+			if old_ssa.docstatus == 1:
+				old_ssa.ignore_linked_doctypes = ["Employees Salary Component Override"]
+				old_ssa.flags.ignore_permissions = True
+				old_ssa.flags.from_override_submission = True
+				old_ssa.cancel()
 
-		# Add cancellation reason comment in the cancelled Salary Structure Assignment
+			# 3. Create an Amended Salary Structure Assignment
+			new_ssa = frappe.copy_doc(old_ssa)
+			new_ssa.docstatus = 0
+			new_ssa.amended_from = old_ssa.name
+			if self.effective_from_date:
+				new_ssa.from_date = self.effective_from_date
+			new_ssa.base = base_amount
+			new_ssa.custom_is_override_salary_structure_component = 1
+			new_ssa.custom_employees_salary_component_override = self.name
+			new_ssa.flags.ignore_permissions = True
+			new_ssa.insert()
+			new_ssa.submit()
+
+			# Add cancellation reason comment in the cancelled Salary Structure Assignment
+			try:
+				comment_lines = [
+					_(
+						"Cancelled automatically upon submission of Employees Salary Component Override {0}."
+					).format(get_link_to_form("Employees Salary Component Override", self.name)),
+					_(
+						"Amended assignment {0} created with recalculated Base Amount ₹{1:,.2f} (EPFC: ₹{2:,.2f}, EESIC: ₹{3:,.2f})."
+					).format(
+						get_link_to_form("Salary Structure Assignment", new_ssa.name),
+						base_amount,
+						epfc,
+						eesic,
+					),
+				]
+				if getattr(self, "remarks", None):
+					comment_lines.append(_("Reason / Remarks: {0}").format(self.remarks))
+
+				old_ssa.add_comment("Comment", "<br>".join(comment_lines))
+			except Exception:
+				frappe.log_error(
+					title="Failed to add cancellation comment to old SSA",
+					message=frappe.get_traceback(),
+				)
+
+		# Add creation/override comment in the new Salary Structure Assignment
 		try:
-			comment_lines = [
+			new_comment_lines = [
 				_(
-					"Cancelled automatically upon submission of Employees Salary Component Override {0}."
-				).format(get_link_to_form("Employees Salary Component Override", self.name)),
-				_(
-					"Amended assignment {0} created with recalculated Base Amount ₹{1:,.2f} (EPFC: ₹{2:,.2f}, EESIC: ₹{3:,.2f})."
+					"Created automatically upon submission of Employees Salary Component Override {0} (from assignment {1})."
 				).format(
-					get_link_to_form("Salary Structure Assignment", new_ssa.name),
-					base_amount,
-					epfc,
-					eesic,
+					get_link_to_form("Employees Salary Component Override", self.name),
+					get_link_to_form("Salary Structure Assignment", old_ssa.name),
+				),
+				_("Recalculated Base Amount ₹{0:,.2f} (EPFC: ₹{1:,.2f}, EESIC: ₹{2:,.2f}).").format(
+					base_amount, epfc, eesic
 				),
 			]
 			if getattr(self, "remarks", None):
-				comment_lines.append(_("Reason / Remarks: {0}").format(self.remarks))
+				new_comment_lines.append(_("Reason / Remarks: {0}").format(self.remarks))
 
-			old_ssa.add_comment("Comment", "<br>".join(comment_lines))
+			new_ssa.add_comment("Comment", "<br>".join(new_comment_lines))
 		except Exception:
 			frappe.log_error(
-				title="Failed to add cancellation comment to old SSA",
+				title="Failed to add override comment to new SSA",
 				message=frappe.get_traceback(),
 			)
 
@@ -250,19 +286,34 @@ class EmployeesSalaryComponentOverride(Document):
 		self.overridden_salary_structure_assignment = new_ssa.name
 		self.db_set("overridden_salary_structure_assignment", new_ssa.name)
 
-		frappe.msgprint(
-			_(
-				"Cancelled Salary Structure Assignment {0} and created amended assignment {1} with recalculated Base Amount ₹{2:,.2f} (EPFC: ₹{3:,.2f}, EESIC: ₹{4:,.2f})."
-			).format(
-				get_link_to_form("Salary Structure Assignment", old_ssa.name),
-				get_link_to_form("Salary Structure Assignment", new_ssa.name),
-				base_amount,
-				epfc,
-				eesic,
-			),
-			title=_("Assignment Amended"),
-			indicator="green",
-		)
+		if is_future_effective:
+			frappe.msgprint(
+				_(
+					"Created Salary Structure Assignment {0} effective from {1} with recalculated Base Amount ₹{2:,.2f} (EPFC: ₹{3:,.2f}, EESIC: ₹{4:,.2f})."
+				).format(
+					get_link_to_form("Salary Structure Assignment", new_ssa.name),
+					frappe.format_value(self.effective_from_date, {"fieldtype": "Date"}),
+					base_amount,
+					epfc,
+					eesic,
+				),
+				title=_("Assignment Created"),
+				indicator="green",
+			)
+		else:
+			frappe.msgprint(
+				_(
+					"Cancelled Salary Structure Assignment {0} and created amended assignment {1} with recalculated Base Amount ₹{2:,.2f} (EPFC: ₹{3:,.2f}, EESIC: ₹{4:,.2f})."
+				).format(
+					get_link_to_form("Salary Structure Assignment", old_ssa.name),
+					get_link_to_form("Salary Structure Assignment", new_ssa.name),
+					base_amount,
+					epfc,
+					eesic,
+				),
+				title=_("Assignment Amended"),
+				indicator="green",
+			)
 
 	def calculate_overridden_base_amount(self, old_ssa, ctc):
 		"""
@@ -388,7 +439,7 @@ class EmployeesSalaryComponentOverride(Document):
 				eesic = flt(data["EESIC"])
 
 			new_base = flt(per_cycle_ctc - epfc - eesic, 2)
-			if abs(new_base - current_base) < 0.01:
+			if _iteration >= 1 and abs(new_base - current_base) < 0.01:
 				base_amount = new_base
 				break
 			current_base = new_base
@@ -442,6 +493,8 @@ class EmployeesSalaryComponentOverride(Document):
 			return
 
 		old_ssa = frappe.get_doc("Salary Structure Assignment", self.salary_structure_assignment)
+		if old_ssa.docstatus != 2:
+			return
 		restored = frappe.copy_doc(old_ssa)
 		restored.docstatus = 0
 		restored.amended_from = overridden_doc.name
@@ -573,19 +626,14 @@ class EmployeesSalaryComponentOverride(Document):
 	def on_update_after_submit(self):
 		self.sync_active_status_with_salary_structure_assignment()
 
-	def on_update(self):
-		# If user changes is_active on submitted document
-		if self.docstatus == 1:
-			self.sync_active_status_with_salary_structure_assignment()
-
 	def sync_active_status_with_salary_structure_assignment(self):
-		active_assignment = self.overridden_salary_structure_assignment or self.salary_structure_assignment
-		if self.overridden_salary_structure_assignment:
+		active_assignment = self.overridden_salary_structure_assignment
+		if active_assignment:
 			overridden_status = frappe.db.get_value(
-				"Salary Structure Assignment", self.overridden_salary_structure_assignment, "docstatus"
+				"Salary Structure Assignment", active_assignment, "docstatus"
 			)
-			if overridden_status == 1:
-				active_assignment = self.overridden_salary_structure_assignment
+			if overridden_status != 1:
+				active_assignment = None
 
 		if cint(self.is_active):
 			self.validate_single_active_override()
@@ -616,8 +664,6 @@ class EmployeesSalaryComponentOverride(Document):
 			target_ssas = set()
 			if self.overridden_salary_structure_assignment:
 				target_ssas.add(self.overridden_salary_structure_assignment)
-			if self.salary_structure_assignment:
-				target_ssas.add(self.salary_structure_assignment)
 
 			linked_ssas = frappe.get_all(
 				"Salary Structure Assignment",

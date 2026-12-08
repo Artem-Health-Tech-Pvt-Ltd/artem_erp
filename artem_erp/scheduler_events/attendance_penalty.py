@@ -723,10 +723,13 @@ def process_attendance_penalties(up_to_date=None, from_date=None, **kwargs):
 			if not wh_completed:
 				if apply_attendance_penalty and not current_penalty:
 					penalty_status = determine_penalty_status(att, partial_day_duration=partial_duration)
+					penalty_values = {"custom_penalty": 1, "status": penalty_status}
+					if penalty_status == "Half Day":
+						penalty_values["half_day_status"] = "Absent"
 					frappe.db.set_value(
 						"Attendance",
 						att.name,
-						{"custom_penalty": 1, "status": penalty_status},
+						penalty_values,
 					)
 					comment_text = _(
 						"Attendance penalty applied: Adjusted working hours not completed after Partial Day Leave ({0} mins); marked as {1}."
@@ -769,10 +772,13 @@ def process_attendance_penalties(up_to_date=None, from_date=None, **kwargs):
 								penalty_status = determine_penalty_status(
 									att, partial_day_duration=partial_duration
 								)
+								penalty_values = {"custom_penalty": 1, "status": penalty_status}
+								if penalty_status == "Half Day":
+									penalty_values["half_day_status"] = "Absent"
 								frappe.db.set_value(
 									"Attendance",
 									att.name,
-									{"custom_penalty": 1, "status": penalty_status},
+									penalty_values,
 								)
 								comment_text = _(
 									"Attendance penalty applied: Late entry exceeded Partial Day allowance and monthly allowed limit of {0}; marked as {1}."
@@ -793,6 +799,7 @@ def process_attendance_penalties(up_to_date=None, from_date=None, **kwargs):
 					update_values = {"custom_penalty": 0}
 					if att.status in ("Absent", "Half Day") and not coverage.get("leave_application"):
 						update_values["status"] = "Present"
+						update_values["half_day_status"] = None
 					frappe.db.set_value("Attendance", att.name, update_values)
 					add_attendance_penalty_comment(
 						att.name,
@@ -811,10 +818,13 @@ def process_attendance_penalties(up_to_date=None, from_date=None, **kwargs):
 				penalty_status = (
 					att.status if att.status in ("Half Day", "Absent") else determine_penalty_status(att)
 				)
+				penalty_values = {"custom_penalty": 1, "status": penalty_status}
+				if penalty_status == "Half Day":
+					penalty_values["half_day_status"] = "Absent"
 				frappe.db.set_value(
 					"Attendance",
 					att.name,
-					{"custom_penalty": 1, "status": penalty_status},
+					penalty_values,
 				)
 				if flt(att.working_hours) <= 0:
 					comment_text = _(
@@ -850,10 +860,13 @@ def process_attendance_penalties(up_to_date=None, from_date=None, **kwargs):
 					is_penalized_for_late = True
 					if not current_penalty:
 						penalty_status = determine_penalty_status(att)
+						penalty_values = {"custom_penalty": 1, "status": penalty_status}
+						if penalty_status == "Half Day":
+							penalty_values["half_day_status"] = "Absent"
 						frappe.db.set_value(
 							"Attendance",
 							att.name,
-							{"custom_penalty": 1, "status": penalty_status},
+							penalty_values,
 						)
 						comment_text = _(
 							"Attendance penalty applied: Late entry exceeded monthly allowed limit of {0}; marked as {1}."
@@ -874,6 +887,7 @@ def process_attendance_penalties(up_to_date=None, from_date=None, **kwargs):
 				update_values = {"custom_penalty": 0}
 				if att.status in ("Absent", "Half Day"):
 					update_values["status"] = "Present"
+					update_values["half_day_status"] = None
 				frappe.db.set_value("Attendance", att.name, update_values)
 				add_attendance_penalty_comment(
 					att.name,

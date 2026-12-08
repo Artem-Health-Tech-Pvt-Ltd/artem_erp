@@ -204,8 +204,8 @@ frappe.query_reports["Employee Monthly Attendance Details"] = {
 			},
 		},
 	],
-	onload: function () {
-		return frappe.call({
+	onload: async function (report) {
+		const year_promise = frappe.call({
 			method: "artem_erp.artem_erp.report.employee_monthly_attendance_details.employee_monthly_attendance_details.get_attendance_years",
 			callback: function (r) {
 				var year_filter = frappe.query_report.get_filter("year");
@@ -215,6 +215,26 @@ frappe.query_reports["Employee Monthly Attendance Details"] = {
 				year_filter.set_input(year_filter.df.default);
 			},
 		});
+
+		const employee_promise = !report.get_filter_value("employee")
+			? frappe.db
+					.get_value("Employee", { user_id: frappe.session.user }, ["name", "company"])
+					.then((r) => {
+						const employee = r?.message;
+						if (!employee?.name) return;
+
+						const values = {};
+						if (employee.company) {
+							values.company = [employee.company];
+						}
+						values.employee = employee.name;
+
+						report.set_filter_value(values);
+						report._no_refresh = true;
+					})
+			: Promise.resolve();
+
+		await Promise.all([year_promise, employee_promise]);
 	},
 	formatter: function (value, row, column, data, default_formatter) {
 		value = default_formatter(value, row, column, data);

@@ -133,49 +133,14 @@ frappe.ui.form.on("Employees Salary Component Override", {
 			frm.set_value("employee_name", "");
 			frm.set_value("salary_structure", "");
 			frm.set_value("salary_structure_assignment", "");
+			frm._ignore_effective_from_date_change = true;
+			frm.set_value("effective_from_date", "").finally(() => {
+				frm._ignore_effective_from_date_change = false;
+			});
 			return;
 		}
 
-		frappe.call({
-			method: "artem_erp.artem_erp.doctype.employees_salary_component_override.employees_salary_component_override.get_active_assignment_details",
-			args: {
-				employee: frm.doc.employee,
-				effective_date: frm.doc.effective_from_date || frappe.datetime.get_today(),
-			},
-			callback: function (r) {
-				if (r.message && r.message.salary_structure_assignment) {
-					frm.set_value(
-						"salary_structure_assignment",
-						r.message.salary_structure_assignment
-					);
-					frm.set_value("salary_structure", r.message.salary_structure);
-					if (r.message.company && !frm.doc.company) {
-						frm.set_value("company", r.message.company);
-					}
-					frappe.show_alert({
-						message: __("Loaded active assignment {0} with structure {1}", [
-							r.message.salary_structure_assignment,
-							r.message.salary_structure,
-						]),
-						indicator: "green",
-					});
-
-					// Refresh structure amounts in existing rows if any
-					if (frm.doc.override_details && frm.doc.override_details.length > 0) {
-						refresh_structure_amounts(frm);
-					}
-				} else {
-					frappe.msgprint({
-						title: __("No Active Assignment"),
-						message: __(
-							"No submitted Salary Structure Assignment found for Employee {0}.",
-							[frm.doc.employee]
-						),
-						indicator: "orange",
-					});
-				}
-			},
-		});
+		load_active_assignment_details(frm, true);
 	},
 
 	salary_structure: function (frm) {
@@ -202,8 +167,11 @@ frappe.ui.form.on("Employees Salary Component Override", {
 	},
 
 	effective_from_date: function (frm) {
+		if (frm._ignore_effective_from_date_change) {
+			return;
+		}
 		if (frm.doc.employee) {
-			frm.trigger("employee");
+			load_active_assignment_details(frm, false);
 		}
 	},
 
@@ -455,3 +423,56 @@ frappe.ui.form.on("Salary Component Override Detail", {
 		frappe.model.set_value(cdt, cdn, "difference_amount", diff);
 	},
 });
+
+function load_active_assignment_details(frm, update_effective_date) {
+	frappe.call({
+		method: "artem_erp.artem_erp.doctype.employees_salary_component_override.employees_salary_component_override.get_active_assignment_details",
+		args: {
+			employee: frm.doc.employee,
+			effective_date: update_effective_date
+				? frappe.datetime.get_today()
+				: frm.doc.effective_from_date || frappe.datetime.get_today(),
+		},
+		callback: function (r) {
+			if (r.message && r.message.salary_structure_assignment) {
+				frm.set_value(
+					"salary_structure_assignment",
+					r.message.salary_structure_assignment
+				);
+				frm.set_value("salary_structure", r.message.salary_structure);
+				if (r.message.company && !frm.doc.company) {
+					frm.set_value("company", r.message.company);
+				}
+				if (update_effective_date && r.message.from_date) {
+					frm._ignore_effective_from_date_change = true;
+					Promise.resolve(
+						frm.set_value("effective_from_date", r.message.from_date)
+					).finally(() => {
+						frm._ignore_effective_from_date_change = false;
+					});
+				}
+				frappe.show_alert({
+					message: __("Loaded active assignment {0} with structure {1}", [
+						r.message.salary_structure_assignment,
+						r.message.salary_structure,
+					]),
+					indicator: "green",
+				});
+
+				// Refresh structure amounts in existing rows if any
+				if (frm.doc.override_details && frm.doc.override_details.length > 0) {
+					refresh_structure_amounts(frm);
+				}
+			} else {
+				frappe.msgprint({
+					title: __("No Active Assignment"),
+					message: __(
+						"No submitted Salary Structure Assignment found for Employee {0}.",
+						[frm.doc.employee]
+					),
+					indicator: "orange",
+				});
+			}
+		},
+	});
+}

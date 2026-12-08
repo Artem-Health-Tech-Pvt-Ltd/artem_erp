@@ -244,6 +244,189 @@
 				}
 				document.addEventListener("DOMContentLoaded", customizeHRMS);
 			})();
+
+			(function() {
+				var partialDayLeaveTypes = null;
+				var isFetchingLeaveTypes = false;
+				var rafScheduled = false;
+
+				function loadPartialDayLeaveTypes() {
+					if (partialDayLeaveTypes !== null || isFetchingLeaveTypes) return;
+					isFetchingLeaveTypes = true;
+					fetch("/api/method/frappe.client.get_list", {
+						method: "POST",
+						credentials: "same-origin",
+						headers: {
+							"Content-Type": "application/json",
+							"X-Frappe-CSRF-Token": window.csrf_token || "",
+						},
+						body: JSON.stringify({
+							doctype: "Leave Type",
+							fields: ["name"],
+							filters: [["custom_is_partial_day", "=", 1]],
+							limit_page_length: 0,
+						}),
+					})
+						.then(function(res) {
+							return res.ok ? res.json() : Promise.reject(res);
+						})
+						.then(function(data) {
+							var list = (data && data.message) || [];
+							partialDayLeaveTypes = new Set(
+								list.map(function(row) {
+									return row.name;
+								})
+							);
+							scheduleToggle();
+						})
+						.catch(function() {
+							isFetchingLeaveTypes = false;
+						});
+				}
+
+				function getSelectedLeaveType() {
+					var labels = document.querySelectorAll("div.flex.flex-col.gap-1\\.5 > span");
+					for (var i = 0; i < labels.length; i++) {
+						if ((labels[i].textContent || "").trim() === "Leave Type") {
+							var container = labels[i].parentElement;
+							var input = container.querySelector("input");
+							if (input && input.value) {
+								var val = input.value.trim();
+								return val === "Select Leave Type" ? "" : val;
+							}
+							var btn = container.querySelector("button");
+							if (btn) {
+								var text = (btn.textContent || "").trim();
+								return text === "Select Leave Type" ? "" : text;
+							}
+						}
+					}
+					return "";
+				}
+
+				function togglePartialDaySection() {
+					rafScheduled = false;
+					if (window.location.pathname.indexOf("/hrms/leave-applications/") !== 0) {
+						return;
+					}
+					loadPartialDayLeaveTypes();
+
+					var headings = document.querySelectorAll("h2");
+					var sectionHeading = null;
+					for (var i = 0; i < headings.length; i++) {
+						if ((headings[i].textContent || "").trim() === "Partial Day Details") {
+							sectionHeading = headings[i];
+							break;
+						}
+					}
+					if (!sectionHeading) return;
+
+					var sectionWrapper = sectionHeading.closest("div.flex.flex-col.gap-1\\.5");
+					if (!sectionWrapper) return;
+
+					var selectedLeaveType = getSelectedLeaveType();
+					var show = Boolean(
+						partialDayLeaveTypes &&
+							selectedLeaveType &&
+							partialDayLeaveTypes.has(selectedLeaveType)
+					);
+
+					var displayVal = show ? "" : "none";
+					sectionWrapper.style.display = displayVal;
+
+					var sibling = sectionWrapper.nextElementSibling;
+					while (sibling) {
+						if (!sibling.matches("div.flex.flex-col.gap-1\\.5")) break;
+						if (sibling.querySelector("h2")) break;
+						sibling.style.display = displayVal;
+						sibling = sibling.nextElementSibling;
+					}
+				}
+
+				function toggleSandwichSection() {
+					if (window.location.pathname.indexOf("/hrms/leave-applications/") !== 0) {
+						return;
+					}
+
+					var headings = document.querySelectorAll("h2");
+					var sandwichHeading = null;
+					for (var i = 0; i < headings.length; i++) {
+						if ((headings[i].textContent || "").trim() === "Sandwich Leave Details") {
+							sandwichHeading = headings[i];
+							break;
+						}
+					}
+					if (!sandwichHeading) return;
+
+					var sandwichWrapper = sandwichHeading.closest("div.flex.flex-col.gap-1\\.5");
+					if (!sandwichWrapper) return;
+
+					var hasVisibleFields = false;
+					var sibling = sandwichWrapper.nextElementSibling;
+					while (sibling) {
+						if (!sibling.matches("div.flex.flex-col.gap-1\\.5")) break;
+						if (sibling.querySelector("h2")) break;
+						if (sibling.style.display !== "none") {
+							hasVisibleFields = true;
+							break;
+						}
+						sibling = sibling.nextElementSibling;
+					}
+
+					sandwichWrapper.style.display = hasVisibleFields ? "" : "none";
+				}
+
+				function toggleHalfDayTypeField() {
+					if (window.location.pathname.indexOf("/hrms/leave-applications/") !== 0) {
+						return;
+					}
+
+					var halfDayChecked = false;
+					var checkboxes = document.querySelectorAll('div.flex.flex-col.gap-1\\.5 input[type="checkbox"]');
+					for (var i = 0; i < checkboxes.length; i++) {
+						var wrapper = checkboxes[i].closest("div.flex.flex-col.gap-1\\.5");
+						if (wrapper && (wrapper.textContent || "").trim() === "Half Day") {
+							halfDayChecked = checkboxes[i].checked;
+							break;
+						}
+					}
+
+					var labels = document.querySelectorAll("div.flex.flex-col.gap-1\\.5 > span");
+					for (var j = 0; j < labels.length; j++) {
+						if ((labels[j].textContent || "").trim() === "Half Day Type") {
+							var halfDayTypeWrapper = labels[j].parentElement;
+							if (halfDayTypeWrapper) {
+								halfDayTypeWrapper.style.display = halfDayChecked ? "" : "none";
+							}
+							break;
+						}
+					}
+				}
+
+				function runSectionToggles() {
+					togglePartialDaySection();
+					toggleSandwichSection();
+					toggleHalfDayTypeField();
+				}
+
+				function scheduleToggle() {
+					if (rafScheduled) return;
+					rafScheduled = true;
+					requestAnimationFrame(runSectionToggles);
+				}
+
+				if (typeof MutationObserver !== "undefined") {
+					var partialObserver = new MutationObserver(scheduleToggle);
+					partialObserver.observe(document.documentElement, {
+						childList: true,
+						subtree: true,
+						characterData: true,
+					});
+				}
+				document.addEventListener("click", scheduleToggle, true);
+				document.addEventListener("change", scheduleToggle, true);
+				document.addEventListener("DOMContentLoaded", scheduleToggle);
+			})();
 		</script>
 		<script type="module" crossorigin src="/assets/hrms/frontend/assets/index-BGng3SlX.js"></script>
 		<link rel="modulepreload" crossorigin href="/assets/hrms/frontend/assets/frappe-ui-DCs81Cw-.js">
