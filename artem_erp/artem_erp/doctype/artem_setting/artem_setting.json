@@ -8,10 +8,7 @@
  "field_order": [
   "attendance_tab",
   "attendance_settings_section",
-  "apply_attendance_penalty",
-  "late_entry_penalty_settings_section",
-  "apply_late_entry_penalty",
-  "allowed_late_entries_per_month",
+  "company_wise_penalty_configuration",
   "sandwich_leave_configuration_tab",
   "sandwich_leave_configuration_section",
   "apply_sandwich_leave_rule_on_leave",
@@ -32,37 +29,19 @@
   {
    "fieldname": "attendance_settings_section",
    "fieldtype": "Section Break",
-   "label": "Attendance Settings"
+   "label": "Company-wise Penalty Configuration"
   },
   {
-   "depends_on": "eval: doc.apply_late_entry_penalty",
-   "description": "Number of late entries an employee is allowed per calendar month before a penalty is applied.",
-   "fieldname": "allowed_late_entries_per_month",
-   "fieldtype": "Int",
-   "label": "Allowed Late Entries Per Month"
-  },
-  {
-   "fieldname": "late_entry_penalty_settings_section",
-   "fieldtype": "Section Break",
-   "label": "Late Entry Penalty Settings"
+   "description": "Configure Attendance Penalty and Late Entry Penalty rules per Company.",
+   "fieldname": "company_wise_penalty_configuration",
+   "fieldtype": "Table",
+   "label": "Company-wise Penalty Configuration",
+   "options": "Company Wise Penalty Configuration"
   },
   {
    "fieldname": "attendance_tab",
    "fieldtype": "Tab Break",
    "label": "Attendance Penalty"
-  },
-  {
-   "default": "0",
-   "description": "When enabled , Apply penalty when required working hours are not completed.\n",
-   "fieldname": "apply_attendance_penalty",
-   "fieldtype": "Check",
-   "label": "Apply Attendance Penalty"
-  },
-  {
-   "default": "0",
-   "fieldname": "apply_late_entry_penalty",
-   "fieldtype": "Check",
-   "label": "Apply Late Entry Penalty"
   },
   {
    "fieldname": "sandwich_leave_configuration_section",

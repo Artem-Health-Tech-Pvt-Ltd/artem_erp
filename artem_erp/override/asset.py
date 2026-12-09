@@ -427,7 +427,7 @@ class CustomAsset(Asset):
 
 
 @frappe.whitelist()
-def get_category_specifications_for_list(asset_category, asset_names=None):
+def get_category_specifications_for_list(asset_category: str, asset_names: list[str] | str | None = None):
 	"""Return ordered specification columns for an Asset Category and batch values for visible Assets."""
 	frappe.has_permission("Asset Category", "read", throw=True)
 	frappe.has_permission("Asset", "read", throw=True)

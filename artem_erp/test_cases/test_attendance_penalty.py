@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 import frappe
 from frappe.tests import IntegrationTestCase
-from frappe.utils import get_first_day, getdate, nowdate
+from frappe.utils import add_days, get_first_day, getdate, nowdate
 
 from artem_erp.scheduler_events.attendance_penalty import (
 	classify_attendance_leave_coverage,
@@ -102,29 +102,41 @@ class TestAttendancePenalty(IntegrationTestCase):
 		cls.class_records.append(("Employee", emp.name))
 
 		# Backup original Artem Setting values
-		cls.orig_settings = {}
+		cls.orig_company_penalty_config = []
 		if frappe.db.exists("DocType", "Artem Setting"):
 			settings = frappe.get_doc("Artem Setting")
-			cls.orig_settings = {
-				"apply_attendance_penalty": settings.get("apply_attendance_penalty"),
-				"apply_late_entry_penalty": settings.get("apply_late_entry_penalty"),
-				"allowed_late_entries_per_month": settings.get("allowed_late_entries_per_month"),
-			}
-			frappe.db.set_single_value(
-				"Artem Setting",
+			cls.orig_company_penalty_config = [
 				{
-					"apply_attendance_penalty": 1,
-					"apply_late_entry_penalty": 1,
-					"allowed_late_entries_per_month": 2,
-				},
+					"company": row.company,
+					"apply_attendance_penalty": row.apply_attendance_penalty,
+					"apply_late_entry_penalty": row.apply_late_entry_penalty,
+					"allowed_late_entries_per_month": row.allowed_late_entries_per_month,
+				}
+				for row in (settings.get("company_wise_penalty_configuration") or [])
+			]
+			settings.set(
+				"company_wise_penalty_configuration",
+				[
+					{
+						"company": cls.company,
+						"apply_attendance_penalty": 1,
+						"apply_late_entry_penalty": 1,
+						"allowed_late_entries_per_month": 2,
+					}
+				],
 			)
+			settings.save(ignore_permissions=True)
+			frappe.clear_document_cache("Artem Setting")
 			frappe.db.commit()  # nosemgrep
 
 	@classmethod
 	def tearDownClass(cls):
 		# Restore original Artem Setting values
-		if cls.orig_settings and frappe.db.exists("DocType", "Artem Setting"):
-			frappe.db.set_single_value("Artem Setting", cls.orig_settings)
+		if frappe.db.exists("DocType", "Artem Setting"):
+			settings = frappe.get_doc("Artem Setting")
+			settings.set("company_wise_penalty_configuration", cls.orig_company_penalty_config)
+			settings.save(ignore_permissions=True)
+			frappe.clear_document_cache("Artem Setting")
 			frappe.db.commit()  # nosemgrep
 
 		# Cleanup class level records
@@ -615,3 +627,184 @@ class TestAttendancePenalty(IntegrationTestCase):
 		self.assertEqual(reloaded.custom_is_partial_day, 0)
 		self.assertEqual(reloaded.status, "Half Day")
 		self.assertEqual(reloaded.custom_penalty, 1)
+
+	def _create_company_and_employee(self, company_name, abbr):
+		if not frappe.db.exists("Company", company_name):
+			company_doc = frappe.get_doc(
+				{
+					"doctype": "Company",
+					"company_name": company_name,
+					"abbr": abbr,
+					"default_currency": "INR",
+					"country": "India",
+				}
+			).insert(ignore_permissions=True)
+			self.cleanup_records.append(("Company", company_doc.name))
+
+		emp = frappe.get_doc(
+			{
+				"doctype": "Employee",
+				"naming_series": "TEST-PEN-CMP-.####",
+				"first_name": f"_Test {abbr}",
+				"last_name": "Employee",
+				"gender": "Female",
+				"date_of_birth": "1995-01-01",
+				"date_of_joining": "2020-01-01",
+				"company": company_name,
+				"status": "Active",
+				"person_to_be_contacted": "Emergency Contact",
+				"emergency_phone_number": "1234567890",
+				"relation": "Parent",
+			}
+		)
+		emp.flags.ignore_mandatory = True
+		emp.insert(ignore_permissions=True)
+		self.cleanup_records.append(("Employee", emp.name))
+		return emp.name
+
+	def test_company_wise_penalty_configuration_independent_execution(self):
+		"""
+		Company-wise penalty configuration should apply Attendance Penalty and
+		Late Entry Penalty independently per employee's assigned Company.
+		"""
+		comp_perl = "_Test Perl Group"
+		emp_perl = self._create_company_and_employee(comp_perl, "TPG")
+
+		comp_late_only = "_Test Late Only Co"
+		emp_late_only = self._create_company_and_employee(comp_late_only, "TLO")
+
+		settings = frappe.get_doc("Artem Setting")
+		prev_rows = [
+			{
+				"company": row.company,
+				"apply_attendance_penalty": row.apply_attendance_penalty,
+				"apply_late_entry_penalty": row.apply_late_entry_penalty,
+				"allowed_late_entries_per_month": row.allowed_late_entries_per_month,
+			}
+			for row in (settings.get("company_wise_penalty_configuration") or [])
+		]
+		settings.set(
+			"company_wise_penalty_configuration",
+			[
+				{
+					"company": self.company,
+					"apply_attendance_penalty": 1,
+					"apply_late_entry_penalty": 1,
+					"allowed_late_entries_per_month": 2,
+				},
+				{
+					"company": comp_perl,
+					"apply_attendance_penalty": 1,
+					"apply_late_entry_penalty": 0,
+					"allowed_late_entries_per_month": 0,
+				},
+				{
+					"company": comp_late_only,
+					"apply_attendance_penalty": 0,
+					"apply_late_entry_penalty": 1,
+					"allowed_late_entries_per_month": 1,
+				},
+			],
+		)
+		settings.save(ignore_permissions=True)
+		frappe.clear_document_cache("Artem Setting")
+
+		try:
+			d1 = add_days(getdate(), -5)
+			d2 = add_days(getdate(), -4)
+			d3 = add_days(getdate(), -3)
+
+			# Perl Group: 3 late entries with full working hours -> late penalty bypassed
+			perl_late_atts = []
+			for d in (d1, d2, d3):
+				att = frappe.get_doc(
+					{
+						"doctype": "Attendance",
+						"employee": emp_perl,
+						"company": comp_perl,
+						"attendance_date": d,
+						"status": "Present",
+						"shift": self.shift_name,
+						"working_hours": 9.0,
+						"late_entry": 1,
+					}
+				).insert(ignore_permissions=True)
+				att.submit()
+				self.cleanup_records.append(("Attendance", att.name))
+				perl_late_atts.append(att.name)
+
+			# Perl Group: incomplete working hours -> attendance penalty still applies
+			d4 = add_days(getdate(), -2)
+			perl_wh_att = frappe.get_doc(
+				{
+					"doctype": "Attendance",
+					"employee": emp_perl,
+					"company": comp_perl,
+					"attendance_date": d4,
+					"status": "Present",
+					"shift": self.shift_name,
+					"working_hours": 5.0,
+				}
+			).insert(ignore_permissions=True)
+			perl_wh_att.submit()
+			self.cleanup_records.append(("Attendance", perl_wh_att.name))
+
+			# Late Only Co: incomplete working hours -> attendance penalty skipped
+			late_only_wh_att = frappe.get_doc(
+				{
+					"doctype": "Attendance",
+					"employee": emp_late_only,
+					"company": comp_late_only,
+					"attendance_date": d1,
+					"status": "Present",
+					"shift": self.shift_name,
+					"working_hours": 5.0,
+				}
+			).insert(ignore_permissions=True)
+			late_only_wh_att.submit()
+			self.cleanup_records.append(("Attendance", late_only_wh_att.name))
+
+			# Late Only Co: 2nd late entry exceeds limit of 1 -> penalized
+			late_only_l1 = frappe.get_doc(
+				{
+					"doctype": "Attendance",
+					"employee": emp_late_only,
+					"company": comp_late_only,
+					"attendance_date": d2,
+					"status": "Present",
+					"shift": self.shift_name,
+					"working_hours": 9.0,
+					"late_entry": 1,
+				}
+			).insert(ignore_permissions=True)
+			late_only_l1.submit()
+			self.cleanup_records.append(("Attendance", late_only_l1.name))
+
+			late_only_l2 = frappe.get_doc(
+				{
+					"doctype": "Attendance",
+					"employee": emp_late_only,
+					"company": comp_late_only,
+					"attendance_date": d3,
+					"status": "Present",
+					"shift": self.shift_name,
+					"working_hours": 9.0,
+					"late_entry": 1,
+				}
+			).insert(ignore_permissions=True)
+			late_only_l2.submit()
+			self.cleanup_records.append(("Attendance", late_only_l2.name))
+
+			process_attendance_penalties(from_date=d1, up_to_date=d4)
+
+			for name in perl_late_atts:
+				self.assertEqual(frappe.db.get_value("Attendance", name, "custom_penalty"), 0)
+			self.assertEqual(frappe.db.get_value("Attendance", perl_wh_att.name, "custom_penalty"), 1)
+			self.assertEqual(frappe.db.get_value("Attendance", late_only_wh_att.name, "custom_penalty"), 0)
+			self.assertEqual(frappe.db.get_value("Attendance", late_only_l1.name, "custom_penalty"), 0)
+			self.assertEqual(frappe.db.get_value("Attendance", late_only_l2.name, "custom_penalty"), 1)
+		finally:
+			settings = frappe.get_doc("Artem Setting")
+			settings.set("company_wise_penalty_configuration", prev_rows)
+			settings.save(ignore_permissions=True)
+			frappe.clear_document_cache("Artem Setting")
