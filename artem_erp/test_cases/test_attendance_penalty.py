@@ -710,9 +710,9 @@ class TestAttendancePenalty(IntegrationTestCase):
 		frappe.clear_document_cache("Artem Setting")
 
 		try:
-			d1 = add_days(getdate(), -5)
-			d2 = add_days(getdate(), -4)
-			d3 = add_days(getdate(), -3)
+			d1 = add_days(get_first_day(getdate()), -5)
+			d2 = add_days(d1, 1)
+			d3 = add_days(d1, 2)
 
 			# Perl Group: 3 late entries with full working hours -> late penalty bypassed
 			perl_late_atts = []
