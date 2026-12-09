@@ -741,9 +741,9 @@ class TestAttendancePenalty(IntegrationTestCase):
 					"employee": emp_perl,
 					"company": comp_perl,
 					"attendance_date": d4,
-					"status": "Present",
+					"status": "Half Day",
 					"shift": self.shift_name,
-					"working_hours": 5.0,
+					"working_hours": 3.0,
 				}
 			).insert(ignore_permissions=True)
 			perl_wh_att.submit()
@@ -756,9 +756,9 @@ class TestAttendancePenalty(IntegrationTestCase):
 					"employee": emp_late_only,
 					"company": comp_late_only,
 					"attendance_date": d1,
-					"status": "Present",
+					"status": "Half Day",
 					"shift": self.shift_name,
-					"working_hours": 5.0,
+					"working_hours": 3.0,
 				}
 			).insert(ignore_permissions=True)
 			late_only_wh_att.submit()
