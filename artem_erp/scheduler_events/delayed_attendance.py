@@ -719,14 +719,21 @@ def _evaluate_delayed_attendance_penalty(
 	if not frappe.get_meta("Attendance").has_field("custom_penalty"):
 		return 0, None, None
 
-	apply_attendance_penalty = 0
-	apply_late_entry_penalty = 0
-	allowed_late_entries_per_month = 0
-	if frappe.db.exists("DocType", "Artem Setting"):
-		settings = frappe.get_cached_doc("Artem Setting")
-		apply_attendance_penalty = cint(settings.get("apply_attendance_penalty"))
-		apply_late_entry_penalty = cint(settings.get("apply_late_entry_penalty"))
-		allowed_late_entries_per_month = cint(settings.get("allowed_late_entries_per_month"))
+	from artem_erp.scheduler_events.attendance_penalty import (
+		determine_penalty_status,
+		get_company_penalty_config_for_employee,
+		get_prior_allowed_late_entries_in_month,
+		is_half_day_leave_hours_completed,
+		is_late_arrival_covered,
+		is_working_hours_completed,
+	)
+
+	company_cfg = get_company_penalty_config_for_employee(
+		att_doc.employee, company=getattr(att_doc, "company", None)
+	)
+	apply_attendance_penalty = cint(company_cfg.get("apply_attendance_penalty"))
+	apply_late_entry_penalty = cint(company_cfg.get("apply_late_entry_penalty"))
+	allowed_late_entries_per_month = cint(company_cfg.get("allowed_late_entries_per_month"))
 
 	# Priority 1 & 2: Full-Day Leave or Attendance Request
 	if is_full_day_leave or att_doc.status == "On Leave":
@@ -740,14 +747,6 @@ def _evaluate_delayed_attendance_penalty(
 			_("Attendance penalty removed: Covered by approved Attendance Request.") if prev_penalty else None
 		)
 		return 0, None, comment
-
-	from artem_erp.scheduler_events.attendance_penalty import (
-		determine_penalty_status,
-		get_prior_allowed_late_entries_in_month,
-		is_half_day_leave_hours_completed,
-		is_late_arrival_covered,
-		is_working_hours_completed,
-	)
 
 	# Priority 3: Half-Day Leave
 	if is_half_day_leave or (att_doc.status == "Half Day" and getattr(att_doc, "leave_type", None)):

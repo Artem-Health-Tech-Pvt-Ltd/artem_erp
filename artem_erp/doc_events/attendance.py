@@ -276,8 +276,12 @@ def apply_partial_day_to_attendance(doc, method=None):
 
 		# Evaluate status based on actual working hours and adjusted requirements
 		actual_wh = flt(doc.working_hours)
+		from artem_erp.scheduler_events.attendance_penalty import get_company_penalty_config_for_employee
+
 		apply_attendance_penalty = cint(
-			frappe.db.get_single_value("Artem Setting", "apply_attendance_penalty")
+			get_company_penalty_config_for_employee(doc.employee, company=doc.get("company")).get(
+				"apply_attendance_penalty"
+			)
 		)
 		if actual_wh > 0:
 			if actual_wh >= adjusted_hours:
@@ -409,6 +413,7 @@ def clear_partial_day_attendance_for_leave(leave_doc):
 			name,
 			[
 				"employee",
+				"company",
 				"attendance_date",
 				"leave_application",
 				"docstatus",
@@ -466,8 +471,14 @@ def clear_partial_day_attendance_for_leave(leave_doc):
 							clear_values["late_entry"] = 1
 
 				# Re-evaluate status based on unadjusted shift requirements
+				from artem_erp.scheduler_events.attendance_penalty import (
+					get_company_penalty_config_for_employee,
+				)
+
 				apply_attendance_penalty = cint(
-					frappe.db.get_single_value("Artem Setting", "apply_attendance_penalty")
+					get_company_penalty_config_for_employee(
+						current_att.employee, company=current_att.get("company")
+					).get("apply_attendance_penalty")
 				)
 				has_independent_penalty = bool(
 					cint(clear_values.get("late_entry", current_att.get("late_entry")))
@@ -504,8 +515,14 @@ def clear_partial_day_attendance_for_leave(leave_doc):
 						clear_values["custom_penalty"] = 0
 			else:
 				# No shift: fallback to 4.0h half-day / 8.0h present
+				from artem_erp.scheduler_events.attendance_penalty import (
+					get_company_penalty_config_for_employee,
+				)
+
 				apply_attendance_penalty = cint(
-					frappe.db.get_single_value("Artem Setting", "apply_attendance_penalty")
+					get_company_penalty_config_for_employee(
+						current_att.employee, company=current_att.get("company")
+					).get("apply_attendance_penalty")
 				)
 				has_independent_penalty = bool(
 					cint(clear_values.get("late_entry", current_att.get("late_entry")))

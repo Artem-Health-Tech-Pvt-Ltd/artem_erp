@@ -407,6 +407,7 @@ def get_prior_allowed_late_entries_in_month(employee, start_of_month, up_to_date
 		fields=[
 			"name",
 			"employee",
+			"company",
 			"attendance_date",
 			"status",
 			"working_hours",
@@ -489,6 +490,7 @@ def get_eligible_attendance_records(up_to_date=None, from_date=None, **kwargs):
 		fields=[
 			"name",
 			"employee",
+			"company",
 			"attendance_date",
 			"status",
 			"working_hours",
@@ -509,6 +511,61 @@ def get_eligible_attendance_records(up_to_date=None, from_date=None, **kwargs):
 		],
 		order_by="attendance_date asc, creation asc",
 	)
+
+
+def get_company_penalty_config_map(settings=None) -> dict[str, dict[str, int]]:
+	"""Return a mapping of company -> penalty configuration from Artem Setting."""
+	if settings is None:
+		if not frappe.db.exists("DocType", "Artem Setting"):
+			return {}
+		settings = frappe.get_cached_doc("Artem Setting")
+
+	config_map = {}
+	for row in settings.get("company_wise_penalty_configuration") or []:
+		company = row.get("company") if isinstance(row, dict) else getattr(row, "company", None)
+		if not company:
+			continue
+		apply_att = (
+			row.get("apply_attendance_penalty")
+			if isinstance(row, dict)
+			else getattr(row, "apply_attendance_penalty", 0)
+		)
+		apply_late = (
+			row.get("apply_late_entry_penalty")
+			if isinstance(row, dict)
+			else getattr(row, "apply_late_entry_penalty", 0)
+		)
+		allowed_late = (
+			row.get("allowed_late_entries_per_month")
+			if isinstance(row, dict)
+			else getattr(row, "allowed_late_entries_per_month", 0)
+		)
+		config_map[company] = {
+			"apply_attendance_penalty": cint(apply_att),
+			"apply_late_entry_penalty": cint(apply_late),
+			"allowed_late_entries_per_month": max(0, cint(allowed_late)),
+		}
+	return config_map
+
+
+def get_company_penalty_config_for_employee(
+	employee: str | None, company: str | None = None, config_map: dict | None = None
+) -> dict[str, int]:
+	"""Return penalty configuration for the employee's assigned Company."""
+	default_cfg = {
+		"apply_attendance_penalty": 0,
+		"apply_late_entry_penalty": 0,
+		"allowed_late_entries_per_month": 0,
+	}
+	emp_company = frappe.db.get_value("Employee", employee, "company") if employee else None
+	emp_company = emp_company or company
+	if not emp_company:
+		return default_cfg
+
+	if config_map is None:
+		config_map = get_company_penalty_config_map()
+
+	return config_map.get(emp_company, default_cfg)
 
 
 def add_attendance_penalty_comment(attendance_name: str, reason: str):
@@ -540,14 +597,12 @@ def process_attendance_penalties(up_to_date=None, from_date=None, **kwargs):
 		)
 		return []
 
-	settings = frappe.get_cached_doc("Artem Setting")
+	config_map = get_company_penalty_config_map()
 
-	apply_attendance_penalty = cint(settings.get("apply_attendance_penalty"))
-	apply_late_entry_penalty = cint(settings.get("apply_late_entry_penalty"))
-	allowed_late_entries_per_month = cint(settings.get("allowed_late_entries_per_month"))
-
-	# If neither penalty is enabled, exit early
-	if not apply_attendance_penalty and not apply_late_entry_penalty:
+	# If neither penalty is enabled for any configured company, exit early
+	if not any(
+		cfg["apply_attendance_penalty"] or cfg["apply_late_entry_penalty"] for cfg in config_map.values()
+	):
 		return []
 
 	processed_records = []
@@ -581,10 +636,28 @@ def process_attendance_penalties(up_to_date=None, from_date=None, **kwargs):
 	# Sort records by employee, attendance_date, creation to process chronologically per employee
 	eligible_records.sort(key=lambda r: (r.employee, getdate(r.attendance_date), r.creation))
 
+	employees = list({r.employee for r in eligible_records if r.employee})
+	employee_company_map = {}
+	if employees:
+		employee_company_map = dict(
+			frappe.get_all(
+				"Employee",
+				filters={"name": ["in", employees]},
+				fields=["name", "company"],
+				as_list=True,
+			)
+		)
+
 	batch_names = [r.name for r in eligible_records]
 	month_allowed_late_counts = {}
 
 	for att in eligible_records:
+		emp_company = employee_company_map.get(att.employee) or att.get("company")
+		company_cfg = config_map.get(emp_company) or {}
+		apply_attendance_penalty = cint(company_cfg.get("apply_attendance_penalty"))
+		apply_late_entry_penalty = cint(company_cfg.get("apply_late_entry_penalty"))
+		allowed_late_entries_per_month = max(0, cint(company_cfg.get("allowed_late_entries_per_month")))
+
 		current_penalty = cint(getattr(att, "custom_penalty", 0))
 		coverage = classify_attendance_leave_coverage(att)
 		cov_type = coverage["type"]

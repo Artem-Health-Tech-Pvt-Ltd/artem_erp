@@ -1,0 +1,63 @@
+{
+ "actions": [],
+ "allow_rename": 1,
+ "creation": "2026-12-07 16:55:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "company",
+  "apply_attendance_penalty",
+  "apply_late_entry_penalty",
+  "allowed_late_entries_per_month"
+ ],
+ "fields": [
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Company",
+   "options": "Company",
+   "reqd": 1
+  },
+  {
+   "default": "0",
+   "description": "When enabled, apply penalty when required working hours are not completed.",
+   "fieldname": "apply_attendance_penalty",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Apply Attendance Penalty"
+  },
+  {
+   "default": "0",
+   "fieldname": "apply_late_entry_penalty",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Apply Late Entry Penalty"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval: doc.apply_late_entry_penalty",
+   "description": "Number of late entries an employee is allowed per calendar month before a penalty is applied.",
+   "fieldname": "allowed_late_entries_per_month",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Allowed Late Entries Per Month"
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-07 16:55:00.000000",
+ "modified_by": "Administrator",
+ "module": "Artem ERP",
+ "name": "Company Wise Penalty Configuration",
+ "owner": "Administrator",
+ "permissions": [],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

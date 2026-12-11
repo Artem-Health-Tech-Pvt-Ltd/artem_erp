@@ -849,12 +849,29 @@ class TestDelayedAttendance(IntegrationTestCase):
 		):
 			self.skipTest("Attendance custom_penalty or Artem Setting not available.")
 
-		orig_setting = {
-			"apply_attendance_penalty": frappe.db.get_single_value(
-				"Artem Setting", "apply_attendance_penalty"
-			)
-		}
-		frappe.db.set_single_value("Artem Setting", "apply_attendance_penalty", 1)
+		settings = frappe.get_doc("Artem Setting")
+		orig_rows = [
+			{
+				"company": row.company,
+				"apply_attendance_penalty": row.apply_attendance_penalty,
+				"apply_late_entry_penalty": row.apply_late_entry_penalty,
+				"allowed_late_entries_per_month": row.allowed_late_entries_per_month,
+			}
+			for row in (settings.get("company_wise_penalty_configuration") or [])
+		]
+		emp_company = frappe.db.get_value("Employee", self.employee, "company")
+		settings.set(
+			"company_wise_penalty_configuration",
+			[
+				{
+					"company": emp_company,
+					"apply_attendance_penalty": 1,
+					"apply_late_entry_penalty": 0,
+					"allowed_late_entries_per_month": 0,
+				}
+			],
+		)
+		settings.save(ignore_permissions=True)
 		frappe.clear_document_cache("Artem Setting")
 		try:
 			test_date = self.test_date_1
@@ -894,9 +911,10 @@ class TestDelayedAttendance(IntegrationTestCase):
 				f"Expected incomplete hours comment in {comments}",
 			)
 		finally:
-			if orig_setting:
-				frappe.db.set_single_value("Artem Setting", orig_setting)
-				frappe.clear_document_cache("Artem Setting")
+			settings = frappe.get_doc("Artem Setting")
+			settings.set("company_wise_penalty_configuration", orig_rows)
+			settings.save(ignore_permissions=True)
+			frappe.clear_document_cache("Artem Setting")
 
 	def test_delayed_checkin_late_entry_exceeding_limit_retains_penalty_with_comment(self):
 		"""
@@ -909,31 +927,35 @@ class TestDelayedAttendance(IntegrationTestCase):
 		):
 			self.skipTest("Attendance custom_penalty or Artem Setting not available.")
 
-		orig_setting = {
-			"apply_attendance_penalty": frappe.db.get_single_value(
-				"Artem Setting", "apply_attendance_penalty"
-			),
-			"apply_late_entry_penalty": frappe.db.get_single_value(
-				"Artem Setting", "apply_late_entry_penalty"
-			),
-			"allowed_late_entries_per_month": frappe.db.get_single_value(
-				"Artem Setting", "allowed_late_entries_per_month"
-			),
-		}
+		settings = frappe.get_doc("Artem Setting")
+		orig_rows = [
+			{
+				"company": row.company,
+				"apply_attendance_penalty": row.apply_attendance_penalty,
+				"apply_late_entry_penalty": row.apply_late_entry_penalty,
+				"allowed_late_entries_per_month": row.allowed_late_entries_per_month,
+			}
+			for row in (settings.get("company_wise_penalty_configuration") or [])
+		]
 		orig_shift = frappe.db.get_value(
 			"Shift Type",
 			self.shift_name,
 			["enable_late_entry_marking", "late_entry_grace_period"],
 			as_dict=True,
 		)
-		frappe.db.set_single_value(
-			"Artem Setting",
-			{
-				"apply_attendance_penalty": 1,
-				"apply_late_entry_penalty": 1,
-				"allowed_late_entries_per_month": 1,
-			},
+		emp_company = frappe.db.get_value("Employee", self.employee, "company")
+		settings.set(
+			"company_wise_penalty_configuration",
+			[
+				{
+					"company": emp_company,
+					"apply_attendance_penalty": 1,
+					"apply_late_entry_penalty": 1,
+					"allowed_late_entries_per_month": 1,
+				}
+			],
 		)
+		settings.save(ignore_permissions=True)
 		frappe.clear_document_cache("Artem Setting")
 		frappe.db.set_value(
 			"Shift Type",
@@ -1019,9 +1041,10 @@ class TestDelayedAttendance(IntegrationTestCase):
 				f"Expected late-entry limit exceeded Half Day comment in {comments2}",
 			)
 		finally:
-			if orig_setting:
-				frappe.db.set_single_value("Artem Setting", orig_setting)
-				frappe.clear_document_cache("Artem Setting")
+			settings = frappe.get_doc("Artem Setting")
+			settings.set("company_wise_penalty_configuration", orig_rows)
+			settings.save(ignore_permissions=True)
+			frappe.clear_document_cache("Artem Setting")
 			if orig_shift:
 				frappe.db.set_value("Shift Type", self.shift_name, orig_shift, update_modified=False)
 				frappe.clear_document_cache("Shift Type", self.shift_name)
