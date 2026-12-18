@@ -154,6 +154,9 @@ def sync_asset_repair(asset_doc, row):
 	fail_date = row.maintenance_date or nowdate()
 	repair.failure_date = get_datetime(f"{fail_date} 09:00:00")
 	repair.description = row.description or f"Breakdown / Repair for {row.maintenance_type or 'Hardware'}"
+	if flt(row.get("repair_cost")) > 0:
+		repair.repair_cost = flt(row.get("repair_cost"))
+		repair.total_repair_cost = flt(row.get("repair_cost"))
 
 	maint_status = getattr(row, "maintenance_status", "Planned") or "Planned"
 	if maint_status == "Completed":
@@ -246,26 +249,32 @@ def update_asset_maintenance_status(asset_name):
 
 
 def sync_asset_maintenance_summary(asset_name):
-	"""Recalculates total maintenance count and total expenditure for an Asset.
-	Uses Asset Maintenance Record as the single source of truth for child maintenance costs
-	to avoid double-counting.
-	"""
+	"""Recalculates total maintenance count, maintenance cost, repair cost, and final cost for an Asset."""
 	if not asset_name or not frappe.db.exists("Asset", asset_name):
 		return
 
 	count = frappe.db.count("Asset Maintenance Record", {"parent": asset_name})
 	res = frappe.db.sql(
-		"SELECT SUM(cost) FROM `tabAsset Maintenance Record` WHERE parent = %s",
+		"""
+		SELECT
+			COALESCE(SUM(cost), 0),
+			COALESCE(SUM(CASE WHEN COALESCE(repair_required, 0) = 1 THEN repair_cost ELSE 0 END), 0)
+		FROM `tabAsset Maintenance Record`
+		WHERE parent = %s
+		""",
 		(asset_name,),
 	)
-	total_cost = flt(res[0][0]) if res and res[0][0] is not None else 0.0
+	total_maint_cost = flt(res[0][0]) if res and res[0][0] is not None else 0.0
+	total_repair_cost = flt(res[0][1]) if res and res[0][1] is not None else 0.0
 
 	frappe.db.set_value(
 		"Asset",
 		asset_name,
 		{
 			"custom_maintenance_count": count,
-			"custom_total_maintenance_cost": total_cost,
+			"custom_total_maintenance_cost": total_maint_cost,
+			"custom_total_repair_cost": total_repair_cost,
+			"custom_final_maintenance_cost": total_maint_cost + total_repair_cost,
 		},
 		update_modified=False,
 	)
@@ -300,11 +309,14 @@ def on_asset_repair_update(doc, method=None):
 					updates["completion_date"] = getdate(doc.completion_date)
 				repair_cost = flt(doc.total_repair_cost or doc.repair_cost)
 				if repair_cost > 0:
-					updates["cost"] = repair_cost
+					updates["repair_cost"] = repair_cost
 			elif doc.repair_status == "Cancelled" or doc.docstatus == 2:
 				updates["maintenance_status"] = "Cancelled"
 			elif doc.repair_status == "Pending":
 				updates["maintenance_status"] = "In Progress"
+				repair_cost = flt(doc.total_repair_cost or doc.repair_cost)
+				if repair_cost > 0:
+					updates["repair_cost"] = repair_cost
 
 			if updates:
 				frappe.db.set_value(

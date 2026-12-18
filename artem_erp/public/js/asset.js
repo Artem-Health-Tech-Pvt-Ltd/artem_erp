@@ -300,6 +300,9 @@ frappe.ui.form.on("Asset Maintenance Record", {
 	cost(frm, cdt, cdn) {
 		_calculate_maintenance_summary(frm);
 	},
+	repair_cost(frm, cdt, cdn) {
+		_calculate_maintenance_summary(frm);
+	},
 	custom_maintenance_records_add(frm, cdt, cdn) {
 		const row = locals[cdt][cdn];
 		if (!row.maintenance_status) {
@@ -322,7 +325,10 @@ frappe.ui.form.on("Asset Maintenance Record", {
 				),
 				indicator: "blue",
 			});
+		} else if (flt(row.repair_cost)) {
+			frappe.model.set_value(cdt, cdn, "repair_cost", 0);
 		}
+		_calculate_maintenance_summary(frm);
 	},
 	maintenance_status(frm, cdt, cdn) {
 		const row = locals[cdt][cdn];
@@ -468,6 +474,16 @@ function _ensure_core_fields_visible(frm) {
 			}
 			if (fieldname === "custodian") {
 				df.read_only = 0;
+				df.allow_on_submit = 1;
+			}
+			if (
+				[
+					"custom_employee_name",
+					"custom_employee_email",
+					"custom_assignment_date",
+				].includes(fieldname)
+			) {
+				df.allow_on_submit = 1;
 			}
 			if (fieldname === "custom_asset_status") {
 				df.options = "In Stock\nAssigned\nIn Repair";
@@ -492,6 +508,16 @@ function _ensure_core_fields_visible(frm) {
 				}
 				if (fieldname === "custodian") {
 					field.df.read_only = 0;
+					field.df.allow_on_submit = 1;
+				}
+				if (
+					[
+						"custom_employee_name",
+						"custom_employee_email",
+						"custom_assignment_date",
+					].includes(fieldname)
+				) {
+					field.df.allow_on_submit = 1;
 				}
 				if (fieldname === "custom_asset_status") {
 					field.df.options = "In Stock\nAssigned\nIn Repair";
@@ -534,6 +560,8 @@ function _position_custodian_in_details(frm) {
 				"custom_maintenance_count",
 				"custom_column_break_maint",
 				"custom_total_maintenance_cost",
+				"custom_total_repair_cost",
+				"custom_final_maintenance_cost",
 				"custom_maintenance_section_table",
 				"custom_maintenance_records",
 			];
@@ -824,9 +852,15 @@ function _validate_spec_row_type(row) {
 function _calculate_maintenance_summary(frm) {
 	const records = frm.doc.custom_maintenance_records || [];
 	const count = records.length;
-	const total_cost = records.reduce((acc, row) => acc + (flt(row.cost) || 0), 0);
+	const total_maint_cost = records.reduce((acc, row) => acc + (flt(row.cost) || 0), 0);
+	const total_repair_cost = records.reduce(
+		(acc, row) => acc + (row.repair_required ? flt(row.repair_cost) || 0 : 0),
+		0
+	);
 	frm.set_value("custom_maintenance_count", count);
-	frm.set_value("custom_total_maintenance_cost", total_cost);
+	frm.set_value("custom_total_maintenance_cost", total_maint_cost);
+	frm.set_value("custom_total_repair_cost", total_repair_cost);
+	frm.set_value("custom_final_maintenance_cost", total_maint_cost + total_repair_cost);
 }
 
 function _update_asset_number_preview(frm, category_prefix) {
