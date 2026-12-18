@@ -10,13 +10,20 @@ def get_request_cache_key(asset, employee, status, movement=None):
 	return f"{asset}_{employee or ''}_{status}_{movement or ''}"
 
 
+def _get_recent_history_cache():
+	cache = frappe.flags.get("recent_assignment_history")
+	if not isinstance(cache, set):
+		cache = set()
+		frappe.flags.recent_assignment_history = cache
+	return cache
+
+
 def is_recently_logged(asset, employee, status, movement=None):
 	"""Check memory cache and recent DB records to avoid duplicate history logging."""
-	if not hasattr(frappe.flags, "recent_assignment_history"):
-		frappe.flags.recent_assignment_history = set()
+	cache = _get_recent_history_cache()
 
 	cache_key = get_request_cache_key(asset, employee, status, movement)
-	if cache_key in frappe.flags.recent_assignment_history:
+	if cache_key in cache:
 		return True
 
 	# If tied to an Asset Movement, check DB existence
@@ -29,7 +36,7 @@ def is_recently_logged(asset, employee, status, movement=None):
 				"assignment_status": status,
 			},
 		):
-			frappe.flags.recent_assignment_history.add(cache_key)
+			cache.add(cache_key)
 			return True
 
 	# Check for duplicate created within the last 5 seconds
@@ -49,17 +56,16 @@ def is_recently_logged(asset, employee, status, movement=None):
 		},
 	)
 	if recent_id:
-		frappe.flags.recent_assignment_history.add(cache_key)
+		cache.add(cache_key)
 		return True
 
 	return False
 
 
 def mark_as_logged(asset, employee, status, movement=None):
-	if not hasattr(frappe.flags, "recent_assignment_history"):
-		frappe.flags.recent_assignment_history = set()
+	cache = _get_recent_history_cache()
 	cache_key = get_request_cache_key(asset, employee, status, movement)
-	frappe.flags.recent_assignment_history.add(cache_key)
+	cache.add(cache_key)
 
 
 def record_assignment(

@@ -62,6 +62,7 @@ doctype_js = {
 	"Attendance Request": "public/js/attendance_request.js",
 	"Asset Category": "public/js/asset_category.js",
 	"Asset": "public/js/asset.js",
+	"Asset Repair": "public/js/asset_repair.js",
 	"Employee": "public/js/employee.js",
 }
 
@@ -270,6 +271,7 @@ extend_doctype_class = {
 	"Salary Slip": "artem_erp.override.salary_slip.CustomSalarySlip",
 	"Attendance Request": "artem_erp.override.attendance_request.CustomAttendanceRequest",
 	"Asset": "artem_erp.override.asset.CustomAsset",
+	"Asset Repair": "artem_erp.override.asset_repair.CustomAssetRepair",
 	"Leave Application": "artem_erp.override.leave_application.CustomLeaveApplication",
 	"Salary Structure Assignment": "artem_erp.override.salary_structure_assignment.CustomSalaryStructureAssignment",
 }

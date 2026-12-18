@@ -117,6 +117,8 @@ def sync_asset_field_order():
 		"custom_maintenance_count",
 		"custom_column_break_maint",
 		"custom_total_maintenance_cost",
+		"custom_total_repair_cost",
+		"custom_final_maintenance_cost",
 		"custom_maintenance_section_table",
 		"custom_maintenance_records",
 	]

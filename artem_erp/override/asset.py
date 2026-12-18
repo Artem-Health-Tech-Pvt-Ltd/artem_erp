@@ -348,10 +348,16 @@ class CustomAsset(Asset):
 				)
 
 	def _calculate_maintenance_summary(self):
-		"""Recalculate maintenance count and total maintenance cost from child records."""
+		"""Recalculate maintenance count, maintenance cost, repair cost, and final cost from child records."""
 		records = self.get("custom_maintenance_records") or []
+		maint_cost = sum(frappe.utils.flt(row.cost) for row in records)
+		repair_cost = sum(
+			frappe.utils.flt(row.get("repair_cost")) for row in records if row.get("repair_required")
+		)
 		self.custom_maintenance_count = len(records)
-		self.custom_total_maintenance_cost = sum(frappe.utils.flt(row.cost) for row in records)
+		self.custom_total_maintenance_cost = maint_cost
+		self.custom_total_repair_cost = repair_cost
+		self.custom_final_maintenance_cost = maint_cost + repair_cost
 
 	def _has_active_repair(self):
 		"""Returns True if there is an active repair in Asset Repair or pending repair in child table."""

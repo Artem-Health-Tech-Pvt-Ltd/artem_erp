@@ -1,7 +1,7 @@
 {
  "app": "artem_erp",
  "charts": [],
- "content": "[{\"id\": \"hdr_shortcuts_45096def\", \"type\": \"header\", \"data\": {\"text\": \"<span class=\\\"h4\\\"><b>Quick Access</b></span>\", \"col\": 12}}, {\"id\": \"sc_e71d4e93\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Leave Applications\", \"col\": 3}}, {\"id\": \"sc_73f55878\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Attendance Regularization Requests\", \"col\": 3}}, {\"id\": \"sc_86bf3d66\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Punch Logs\", \"col\": 3}}, {\"id\": \"sc_135ff543\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Attendance Logs\", \"col\": 3}}, {\"id\": \"sc_7b1a8702\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Leave Balance\", \"col\": 3}}, {\"id\": \"sc_7afd208e\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Payslips\", \"col\": 3}}, {\"id\": \"sc_c946948a\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Expense Claims\", \"col\": 3}}, {\"id\": \"sc_b317e24c\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Employee Advances\", \"col\": 3}}, {\"id\": \"sc_53d0cdd1\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Monthly Attendance Details\", \"col\": 3}}, {\"id\": \"sc_677afbc8\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Asset\", \"col\": 3}}, {\"id\": \"spc_a4b036de\", \"type\": \"spacer\", \"data\": {\"col\": 12}}, {\"id\": \"hdr_cards_601022b4\", \"type\": \"header\", \"data\": {\"text\": \"<span class=\\\"h4\\\"><b>Masters & Reports</b></span>\", \"col\": 12}}, {\"id\": \"card_97925033\", \"type\": \"card\", \"data\": {\"card_name\": \"Employee Information\", \"col\": 4}}, {\"id\": \"card_d942835f\", \"type\": \"card\", \"data\": {\"card_name\": \"Attendance\", \"col\": 4}}, {\"id\": \"card_69987f89\", \"type\": \"card\", \"data\": {\"card_name\": \"Leave & Holidays\", \"col\": 4}}, {\"id\": \"card_24c4d5b6\", \"type\": \"card\", \"data\": {\"card_name\": \"Payroll & Tax\", \"col\": 4}}, {\"id\": \"card_5d70497f\", \"type\": \"card\", \"data\": {\"card_name\": \"Expenses & Advances\", \"col\": 4}}, {\"id\": \"card_7b14e2d2\", \"type\": \"card\", \"data\": {\"card_name\": \"Assets\", \"col\": 4}}, {\"id\": \"card_68e3ad5c\", \"type\": \"card\", \"data\": {\"card_name\": \"Reports\", \"col\": 4}}, {\"id\": \"card_9b925ebb\", \"type\": \"card\", \"data\": {\"card_name\": \"Settings\", \"col\": 4}}]",
+ "content": "[{\"id\": \"hdr_shortcuts_aa4f0fa5\", \"type\": \"header\", \"data\": {\"text\": \"<span class=\\\"h4\\\"><b>Quick Access</b></span>\", \"col\": 12}}, {\"id\": \"sc_6b0f5a0c\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Leave Applications\", \"col\": 3}}, {\"id\": \"sc_88185e08\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Attendance Regularization Requests\", \"col\": 3}}, {\"id\": \"sc_3d1c67bd\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Punch Logs\", \"col\": 3}}, {\"id\": \"sc_523282b9\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Attendance Logs\", \"col\": 3}}, {\"id\": \"sc_27ee0aa3\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Leave Balance\", \"col\": 3}}, {\"id\": \"sc_cf2a0c59\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Payslips\", \"col\": 3}}, {\"id\": \"sc_a9a58aaf\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Expense Claims\", \"col\": 3}}, {\"id\": \"sc_9d89114d\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Employee Advances\", \"col\": 3}}, {\"id\": \"sc_5727dab5\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Monthly Attendance Details\", \"col\": 3}}, {\"id\": \"sc_d04e41d6\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Asset\", \"col\": 3}}, {\"id\": \"spc_821aeb2e\", \"type\": \"spacer\", \"data\": {\"col\": 12}}, {\"id\": \"hdr_cards_f51fe9fa\", \"type\": \"header\", \"data\": {\"text\": \"<span class=\\\"h4\\\"><b>Masters & Reports</b></span>\", \"col\": 12}}, {\"id\": \"card_67a80189\", \"type\": \"card\", \"data\": {\"card_name\": \"Employee Information\", \"col\": 4}}, {\"id\": \"card_2edbedab\", \"type\": \"card\", \"data\": {\"card_name\": \"Attendance\", \"col\": 4}}, {\"id\": \"card_1b0f6a68\", \"type\": \"card\", \"data\": {\"card_name\": \"Leave & Holidays\", \"col\": 4}}, {\"id\": \"card_cabcb24f\", \"type\": \"card\", \"data\": {\"card_name\": \"Payroll & Tax\", \"col\": 4}}, {\"id\": \"card_084620e7\", \"type\": \"card\", \"data\": {\"card_name\": \"Expenses & Advances\", \"col\": 4}}, {\"id\": \"card_79d9efb8\", \"type\": \"card\", \"data\": {\"card_name\": \"Assets\", \"col\": 4}}, {\"id\": \"card_445ac085\", \"type\": \"card\", \"data\": {\"card_name\": \"Reports\", \"col\": 4}}, {\"id\": \"card_be37c0b4\", \"type\": \"card\", \"data\": {\"card_name\": \"Settings\", \"col\": 4}}]",
  "creation": "2026-10-24 18:18:50.147679",
  "custom_blocks": [],
  "docstatus": 0,
@@ -283,6 +283,17 @@
   },
   {
    "hidden": 0,
+   "icon": "cpu",
+   "is_query_report": 0,
+   "label": "Biometric Device Details",
+   "link_count": 0,
+   "link_to": "Biometric Device Details",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
    "icon": "settings",
    "is_query_report": 0,
    "label": "Artem Biometric Configuration",
@@ -293,7 +304,7 @@
    "type": "Link"
   }
  ],
- "modified": "2026-11-20 16:33:38.509450",
+ "modified": "2026-12-17 13:22:16.092353",
  "modified_by": "Administrator",
  "module": "Artem ERP",
  "name": "Employee Dashboard",

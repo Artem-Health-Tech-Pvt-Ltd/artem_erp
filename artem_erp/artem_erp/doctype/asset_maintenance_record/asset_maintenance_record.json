@@ -12,6 +12,7 @@
         "maintenance_type",
         "maintenance_status",
         "repair_required",
+        "repair_cost",
         "description",
         "completion_date",
         "maintenance_log",
@@ -40,7 +41,7 @@
         },
         {
             "allow_on_submit": 1,
-            "columns": 2,
+            "columns": 1,
             "default": "Planned",
             "fieldname": "maintenance_status",
             "fieldtype": "Select",
@@ -59,7 +60,17 @@
         },
         {
             "allow_on_submit": 1,
-            "columns": 3,
+            "columns": 2,
+            "default": "0",
+            "depends_on": "eval:doc.repair_required",
+            "fieldname": "repair_cost",
+            "fieldtype": "Currency",
+            "in_list_view": 1,
+            "label": "Repair Cost"
+        },
+        {
+            "allow_on_submit": 1,
+            "columns": 2,
             "fieldname": "description",
             "fieldtype": "Small Text",
             "in_list_view": 1,
