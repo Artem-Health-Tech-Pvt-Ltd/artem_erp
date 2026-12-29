@@ -12,7 +12,138 @@ class EmployeeAssetAllocation(Document):
 		pass
 
 	def validate(self):
+		if not getattr(frappe.flags, "in_allocation_action", False) and not getattr(
+			frappe.flags, "in_asset_movement", False
+		):
+			self._sync_manual_item_changes()
 		self.sync_with_employee_and_assets()
+
+	def _sync_manual_item_changes(self):
+		"""Assign newly added child rows and return removed child rows when edited directly in the table."""
+		if not self.employee:
+			return
+
+		table_assets = []
+		seen = set()
+		for row in self.get("items") or []:
+			if row.asset and row.asset not in seen:
+				seen.add(row.asset)
+				table_assets.append(row.asset)
+
+		db_assets = set(
+			frappe.get_all(
+				"Asset",
+				filters={"custodian": self.employee, "docstatus": ["!=", 2]},
+				pluck="name",
+			)
+		)
+
+		to_assign = [a for a in table_assets if a not in db_assets]
+		to_return = [a for a in db_assets if a not in seen]
+
+		if not to_assign and not to_return:
+			return
+
+		for asset_name in to_assign:
+			asset = frappe.db.get_value(
+				"Asset",
+				asset_name,
+				["name", "custom_asset_status", "custodian", "docstatus"],
+				as_dict=True,
+			)
+			if not asset:
+				frappe.throw(_("Asset {0} not found.").format(asset_name))
+			if asset.docstatus == 2:
+				frappe.throw(_("Asset {0} is cancelled.").format(asset_name))
+			if asset.custodian and asset.custodian != self.employee:
+				frappe.throw(
+					_("Asset {0} is already assigned to employee {1}.").format(asset_name, asset.custodian)
+				)
+			if asset.custom_asset_status != "In Stock":
+				frappe.throw(
+					_("Asset {0} is not available for assignment. Current Status: {1}").format(
+						asset_name, asset.custom_asset_status
+					)
+				)
+			if frappe.db.exists(
+				"Asset Repair",
+				{"asset": asset_name, "repair_status": "Pending", "docstatus": ("<", 2)},
+			):
+				frappe.throw(
+					_("Asset {0} is currently Under Repair and cannot be assigned.").format(asset_name)
+				)
+
+		emp_details = (
+			frappe.db.get_value(
+				"Employee",
+				self.employee,
+				["employee_name", "company_email", "personal_email", "user_id", "prefered_email"],
+				as_dict=True,
+			)
+			or {}
+		)
+		emp_email = (
+			emp_details.get("company_email")
+			or emp_details.get("personal_email")
+			or emp_details.get("user_id")
+			or emp_details.get("prefered_email")
+			or ""
+		)
+
+		curr_date = nowdate()
+		curr_dt = now_datetime()
+
+		prev_flag = getattr(frappe.flags, "in_allocation_action", False)
+		frappe.flags.in_allocation_action = True
+		try:
+			from artem_erp.services.asset_assignment_service import record_assignment, record_return
+
+			for asset_name in to_assign:
+				frappe.db.set_value(
+					"Asset",
+					asset_name,
+					{
+						"custodian": self.employee,
+						"custom_employee_name": emp_details.get("employee_name") or "",
+						"custom_employee_email": emp_email,
+						"custom_assignment_date": curr_date,
+						"custom_asset_status": "Assigned",
+					},
+					update_modified=False,
+				)
+				record_assignment(
+					asset=asset_name,
+					employee=self.employee,
+					previous_custodian=None,
+					assignment_date=curr_dt,
+					remarks=_("Assigned via Employee Asset Allocation."),
+				)
+
+			for asset_name in to_return:
+				current_status = frappe.db.get_value("Asset", asset_name, "custom_asset_status")
+				next_status = "In Repair" if current_status == "In Repair" else "In Stock"
+				frappe.db.set_value(
+					"Asset",
+					asset_name,
+					{
+						"custodian": None,
+						"custom_employee_name": "",
+						"custom_employee_email": "",
+						"custom_assignment_date": None,
+						"custom_asset_status": next_status,
+					},
+					update_modified=False,
+				)
+				record_return(
+					asset=asset_name,
+					employee=self.employee,
+					return_date=curr_dt,
+					remarks=_("Removed from Employee Asset Allocation."),
+				)
+
+			_sync_employee_assets_table(self.employee)
+		finally:
+			frappe.flags.in_allocation_action = prev_flag
 
 	def sync_with_employee_and_assets(self):
 		"""Pulls latest employee details directly from Employee DocType

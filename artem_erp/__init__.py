@@ -29,8 +29,11 @@ def _disconnect_india_compliance_from_assets():
 		if hasattr(tat, "get_round_off_applicable_accounts"):
 			_orig_round_off = tat.get_round_off_applicable_accounts
 
-			def safe_get_round_off(company, account_list, *args, **kwargs):
-				return _orig_round_off(company, account_list)
+			@frappe.whitelist(allow_guest=False)  # nosemgrep
+			def safe_get_round_off(company, account_list=None, *args, **kwargs):
+				if isinstance(account_list, str):
+					account_list = frappe.parse_json(account_list)
+				return _orig_round_off(company, account_list or [])
 
 			tat.get_round_off_applicable_accounts = safe_get_round_off
 	except Exception:

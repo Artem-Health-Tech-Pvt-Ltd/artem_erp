@@ -2,6 +2,20 @@
 // For license information, please see license.txt
 
 frappe.ui.form.on("Employee Asset Allocation", {
+	setup(frm) {
+		frm.set_query("asset", "items", () => {
+			const selected = (frm.doc.items || []).map((r) => r.asset).filter(Boolean);
+			const filters = [
+				["Asset", "docstatus", "!=", 2],
+				["Asset", "custom_asset_status", "=", "In Stock"],
+			];
+			if (selected.length) {
+				filters.push(["Asset", "name", "not in", selected]);
+			}
+			return { filters };
+		});
+	},
+
 	refresh(frm) {
 		_add_allocation_buttons(frm);
 		_filter_items_display(frm);
