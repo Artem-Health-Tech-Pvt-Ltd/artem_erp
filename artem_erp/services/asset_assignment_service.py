@@ -278,10 +278,21 @@ def handle_asset_custodian_change(asset_doc):
 	if prev_custodian == curr_custodian:
 		return
 
-	assign_dt = now_datetime()
-	if getattr(asset_doc, "custom_assignment_date", None):
+	now_dt = now_datetime()
+	assign_dt = now_dt
+	raw_assign_date = getattr(asset_doc, "custom_assignment_date", None)
+	if raw_assign_date:
 		try:
-			assign_dt = get_datetime(asset_doc.custom_assignment_date)
+			parsed_dt = get_datetime(raw_assign_date)
+			if parsed_dt.hour == 0 and parsed_dt.minute == 0 and parsed_dt.second == 0:
+				assign_dt = parsed_dt.replace(
+					hour=now_dt.hour,
+					minute=now_dt.minute,
+					second=now_dt.second,
+					microsecond=now_dt.microsecond,
+				)
+			else:
+				assign_dt = parsed_dt
 		except Exception:
 			pass
 
