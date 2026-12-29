@@ -74,7 +74,7 @@ class TestEmployeeAdditionalSalaryPayrollReview(unittest.TestCase):
 		doc.autoname()
 
 		abbr = frappe.db.get_value("Company", self.company, "abbr")
-		self.assertEqual(doc.name, f"{abbr}-Nov-2026")
+		self.assertRegex(doc.name, rf"^{abbr}-Nov-2026-\d{{3}}$")
 
 		# to_date < from_date throws ValidationError
 		doc.payroll_to_date = "2026-10-31"

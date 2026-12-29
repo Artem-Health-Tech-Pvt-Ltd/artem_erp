@@ -131,6 +131,62 @@ class CustomSalarySlip(SalarySlip):
 		super().validate()
 		self.set_salary_component_override_status()
 
+	def calculate_lwp_ppl_and_absent_days_based_on_attendance(
+		self, holidays, daily_wages_fraction_for_half_day, consider_marked_attendance_on_holidays
+	):
+		"""Handle Absent attendance records that carry a non-LWP/PPL leave_type (e.g. Partial day)."""
+		lwp = 0
+		absent = 0
+
+		leave_type_map = self.get_leave_type_map()
+		attendance_details = self.get_employee_attendance(
+			start_date=self.start_date, end_date=self.actual_end_date
+		)
+
+		for d in attendance_details:
+			if (
+				d.status in ("Half Day", "On Leave")
+				and d.leave_type
+				and d.leave_type not in leave_type_map.keys()
+			):
+				continue
+
+			# skip counting absent on holidays
+			if not consider_marked_attendance_on_holidays and getdate(d.attendance_date) in holidays:
+				if d.status in ["Absent", "Half Day"] or (
+					d.leave_type
+					and d.leave_type in leave_type_map.keys()
+					and not leave_type_map[d.leave_type]["include_holiday"]
+				):
+					continue
+
+			if d.leave_type and d.leave_type in leave_type_map:
+				fraction_of_daily_salary_per_leave = leave_type_map[d.leave_type][
+					"fraction_of_daily_salary_per_leave"
+				]
+
+			if d.status == "Half Day" and d.leave_type and d.leave_type in leave_type_map.keys():
+				equivalent_lwp = 1 - daily_wages_fraction_for_half_day
+
+				if leave_type_map[d.leave_type]["is_ppl"]:
+					equivalent_lwp *= (
+						fraction_of_daily_salary_per_leave if fraction_of_daily_salary_per_leave else 1
+					)
+				lwp += equivalent_lwp
+
+			elif d.status == "On Leave" and d.leave_type and d.leave_type in leave_type_map.keys():
+				equivalent_lwp = 1
+				if leave_type_map[d.leave_type]["is_ppl"]:
+					equivalent_lwp *= (
+						fraction_of_daily_salary_per_leave if fraction_of_daily_salary_per_leave else 1
+					)
+				lwp += equivalent_lwp
+
+			elif d.status == "Absent":
+				absent += 1
+
+		return lwp, absent
+
 	def get_active_salary_component_overrides(self):
 		if hasattr(self, "_active_component_overrides_cache"):
 			return self._active_component_overrides_cache

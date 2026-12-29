@@ -112,7 +112,7 @@
    "fieldtype": "Currency",
    "in_list_view": 1,
    "label": "Remaining Amount ",
-   "read_only_depends_on": "eval:[\"Never Pay\", \"Paid Outside ERP Payroll\"].includes(doc.pay_action)"
+   "read_only": 1
   },
   {
    "fieldname": "section_break_pyuk",
