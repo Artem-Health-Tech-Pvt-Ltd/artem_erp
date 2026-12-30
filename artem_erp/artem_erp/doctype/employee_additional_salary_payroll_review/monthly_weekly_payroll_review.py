@@ -167,18 +167,21 @@ def get_pending_additional_salaries_to_carry_forward(review_doc):
 
 			is_pending = False
 			if pay_action == "On Hold":
-				is_pending = True
 				if remaining_amt <= 0 and total_amt > 0 and paid_amt == 0:
 					remaining_amt = total_amt
-			elif pay_action == "Partially Paid" and (remaining_amt > 0 or (total_amt - paid_amt) > 0):
-				is_pending = True
+				if flt(remaining_amt, 2) > 0:
+					is_pending = True
+			elif pay_action == "Partially Paid":
 				if remaining_amt <= 0:
 					remaining_amt = max(0.0, total_amt - paid_amt)
+				if paid_pct < 100 and flt(remaining_amt, 2) > 0:
+					is_pending = True
 			elif pay_action not in ("Pay", "Never Pay", "Paid Outside ERP Payroll"):
 				# Un-finalized row
-				is_pending = True
 				if remaining_amt <= 0 and total_amt > 0 and paid_amt == 0:
 					remaining_amt = total_amt
+				if flt(remaining_amt, 2) > 0:
+					is_pending = True
 
 			if is_pending:
 				pending_items.append(
@@ -330,6 +333,8 @@ def sync_additional_salaries_for_review(review_doc):
 			continue
 
 		rem_amt = flt(pend.get("remaining_amount", 0.0))
+		if flt(rem_amt, 2) <= 0:
+			continue
 		prev_total = flt(pend.get("previous_additional_salary_total_amount") or pend.get("total_amount", 0.0))
 		prev_pct = flt(
 			pend.get("previous_additional_salary_paid_percentage") or pend.get("paid_percentage", 0.0)

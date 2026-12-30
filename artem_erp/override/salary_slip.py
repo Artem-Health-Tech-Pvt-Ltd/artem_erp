@@ -131,6 +131,28 @@ class CustomSalarySlip(SalarySlip):
 		super().validate()
 		self.set_salary_component_override_status()
 
+	def calculate_lwp_ppl_and_absent_days_based_on_attendance(
+		self, holidays, daily_wages_fraction_for_half_day, consider_marked_attendance_on_holidays
+	):
+		"""Clear unmapped leave_type on Absent rows before delegating to base SalarySlip."""
+		leave_type_map = self.get_leave_type_map()
+		orig_get_employee_attendance = self.get_employee_attendance
+
+		def _sanitized_attendance(start_date, end_date):
+			rows = orig_get_employee_attendance(start_date=start_date, end_date=end_date)
+			for row in rows:
+				if row.status == "Absent" and row.leave_type and row.leave_type not in leave_type_map:
+					row.leave_type = None
+			return rows
+
+		self.get_employee_attendance = _sanitized_attendance
+		try:
+			return super().calculate_lwp_ppl_and_absent_days_based_on_attendance(
+				holidays, daily_wages_fraction_for_half_day, consider_marked_attendance_on_holidays
+			)
+		finally:
+			self.__dict__.pop("get_employee_attendance", None)
+
 	def get_active_salary_component_overrides(self):
 		if hasattr(self, "_active_component_overrides_cache"):
 			return self._active_component_overrides_cache

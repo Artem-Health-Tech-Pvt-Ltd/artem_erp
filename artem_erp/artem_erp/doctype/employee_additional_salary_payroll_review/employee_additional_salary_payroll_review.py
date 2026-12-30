@@ -4,6 +4,7 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
+from frappe.model.naming import make_autoname
 from frappe.utils import cint, flt, getdate
 
 
@@ -22,18 +23,61 @@ class EmployeeAdditionalSalaryPayrollReview(Document):
 		)
 
 		payroll_month = getdate(self.payroll_from_date)
-		self.name = f"{company_abbr}-{payroll_month.strftime('%b-%Y')}"
+		self.name = make_autoname(f"{company_abbr}-{payroll_month.strftime('%b-%Y')}-.###", doc=self)
 
 	def validate(self):
 		self.validate_dates()
+		self.validate_duplicate_review()
 		self.validate_paid_amount_limit()
+		self.calculate_remaining_amounts()
 		self.validate_is_reviewed_completion()
 		self.validate_paid_amount_mandatory()
+		self.validate_full_paid_amount_for_pay_action()
+
+	def calculate_remaining_amounts(self):
+		for table_name in ("additional_salary_payment_details", "previous_pending_additional_salary"):
+			for row in self.get(table_name) or []:
+				if row.pay_action in ("Never Pay", "Paid Outside ERP Payroll"):
+					row.remaining_amount = 0
+				elif row.pay_action in ("Pay", "On Hold", "Partially Paid"):
+					row.remaining_amount = max(0.0, flt(row.total_amount) - flt(row.paid_amount))
 
 	def validate_dates(self):
 		if self.payroll_from_date and self.payroll_to_date:
 			if getdate(self.payroll_to_date) < getdate(self.payroll_from_date):
 				frappe.throw(_("Payroll To Date cannot be earlier than Payroll From Date."))
+
+	def validate_duplicate_review(self):
+		if not (self.company and self.payroll_from_date and self.payroll_to_date):
+			return
+
+		filters = {
+			"company": self.company,
+			"payroll_from_date": self.payroll_from_date,
+			"payroll_to_date": self.payroll_to_date,
+			"docstatus": ["!=", 2],
+		}
+		if self.name:
+			filters["name"] = ["!=", self.name]
+
+		existing_review = frappe.db.get_value(
+			"Employee Additional Salary Payroll Review",
+			filters,
+			"name",
+		)
+		if existing_review:
+			frappe.throw(
+				_(
+					"An active Employee Additional Salary Payroll Review ({0}) already exists for {1} "
+					"for the period {2} to {3}. Please cancel the existing review before creating a new one."
+				).format(
+					existing_review,
+					self.company,
+					self.payroll_from_date,
+					self.payroll_to_date,
+				),
+				title=_("Duplicate Payroll Review"),
+			)
 
 	def validate_paid_amount_limit(self):
 		"""
@@ -165,9 +209,60 @@ class EmployeeAdditionalSalaryPayrollReview(Document):
 				title=_("Mandatory Paid Amount"),
 			)
 
+	def validate_full_paid_amount_for_pay_action(self):
+		"""
+		Validates that paid_amount is not less than total_amount whenever pay_action is 'Pay'
+		before submission or marking as Completed.
+		"""
+		wants_completed = self.status == "Completed" or self.docstatus == 1
+		if not wants_completed:
+			return
+
+		underpaid_current = [
+			row
+			for row in (self.additional_salary_payment_details or [])
+			if row.pay_action == "Pay" and flt(row.paid_amount) < flt(row.total_amount)
+		]
+		underpaid_pending = [
+			row
+			for row in (self.previous_pending_additional_salary or [])
+			if row.pay_action == "Pay" and flt(row.paid_amount) < flt(row.total_amount)
+		]
+
+		if underpaid_current or underpaid_pending:
+			details = []
+			if underpaid_current:
+				details.append(
+					_("From Current Month Additional Salary Details Table: {0}").format(
+						", ".join(
+							f"Row {r.idx} ({r.employee} - Paid: {r.paid_amount}, Total: {r.total_amount})"
+							for r in underpaid_current
+						)
+					)
+				)
+			if underpaid_pending:
+				details.append(
+					_("From Previous Pending Details Table: {0}").format(
+						", ".join(
+							f"Row {r.idx} ({r.employee} - Paid: {r.paid_amount}, Total: {r.total_amount})"
+							for r in underpaid_pending
+						)
+					)
+				)
+
+			action = _("submitted") if self.docstatus == 1 else _("marked as Completed")
+			frappe.throw(
+				_(
+					"Paid Amount must be equal to Total Amount when Pay Action is 'Pay'.<br><br>"
+					"The following record(s) have Paid Amount less than Total Amount and cannot be {0}:<br>{1}"
+				).format(action, "<br>".join(details)),
+				title=_("Incomplete Paid Amount"),
+			)
+
 	def before_submit(self):
 		self.validate_is_reviewed_completion()
 		self.validate_paid_amount_mandatory()
+		self.validate_full_paid_amount_for_pay_action()
 		self.validate_paid_amount_limit()
 		self.status = "Completed"
 
@@ -181,7 +276,7 @@ class EmployeeAdditionalSalaryPayrollReview(Document):
 		)
 
 		res = sync_additional_salaries_for_review(self)
-		if res.get("added_current") or res.get("added_pending"):
+		if not self.is_new() and (res.get("added_current") or res.get("added_pending")):
 			self.save()
 			frappe.db.commit()  # nosemgrep
 		return res

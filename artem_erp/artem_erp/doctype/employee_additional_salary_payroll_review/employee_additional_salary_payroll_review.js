@@ -18,7 +18,17 @@ frappe.ui.form.on("Employee Additional Salary Payroll Review", {
 								indicator: r.message.indicator || "blue",
 							});
 						}
-						frm.reload_doc();
+						if (frm.is_new()) {
+							if (
+								r.message &&
+								(r.message.added_current || r.message.added_pending)
+							) {
+								frm.dirty();
+							}
+							frm.refresh_fields();
+						} else {
+							frm.reload_doc();
+						}
 					},
 				});
 			});
@@ -63,76 +73,86 @@ frappe.ui.form.on("Employee Additional Salary Payroll Review", {
 	},
 });
 
+function update_row_on_pay_action(cdt, cdn) {
+	const row = locals[cdt][cdn];
+	const total = flt(row.total_amount);
+
+	if (row.pay_action === "Pay") {
+		frappe.model.set_value(cdt, cdn, "paid_amount", total);
+		frappe.model.set_value(cdt, cdn, "remaining_amount", 0);
+		frappe.model.set_value(cdt, cdn, "paid_percentage", 100);
+	} else if (row.pay_action === "Never Pay" || row.pay_action === "Paid Outside ERP Payroll") {
+		frappe.model.set_value(cdt, cdn, "paid_amount", 0);
+		frappe.model.set_value(cdt, cdn, "remaining_amount", 0);
+		frappe.model.set_value(cdt, cdn, "paid_percentage", 0);
+	} else if (row.pay_action === "On Hold") {
+		frappe.model.set_value(cdt, cdn, "paid_amount", 0);
+		frappe.model.set_value(cdt, cdn, "remaining_amount", Math.max(0, total));
+		frappe.model.set_value(cdt, cdn, "paid_percentage", 0);
+	} else if (row.pay_action === "Partially Paid") {
+		const paid = flt(row.paid_amount);
+		frappe.model.set_value(cdt, cdn, "remaining_amount", Math.max(0, total - paid));
+	}
+}
+
+function update_row_on_paid_amount(cdt, cdn) {
+	const row = locals[cdt][cdn];
+	const total = flt(row.total_amount);
+	const paid = flt(row.paid_amount);
+
+	if (paid > 0 && paid > total) {
+		frappe.msgprint({
+			title: __("Invalid Paid Amount"),
+			message: __("Paid Amount must be less than or equal to Total Amount ({0}).", [total]),
+			indicator: "orange",
+		});
+		frappe.model.set_value(cdt, cdn, "paid_amount", total);
+		frappe.model.set_value(cdt, cdn, "remaining_amount", 0);
+		return;
+	}
+
+	const remaining = Math.max(0, total - paid);
+	if (row.pay_action === "Partially Paid") {
+		const pct = total > 0 ? (paid / total) * 100 : 0;
+		frappe.model.set_value(cdt, cdn, "remaining_amount", remaining);
+		frappe.model.set_value(cdt, cdn, "paid_percentage", pct);
+	} else if (row.pay_action === "Pay" || row.pay_action === "On Hold") {
+		frappe.model.set_value(cdt, cdn, "remaining_amount", remaining);
+	}
+}
+
+function update_row_on_paid_percentage(cdt, cdn) {
+	const row = locals[cdt][cdn];
+	if (row.pay_action === "Partially Paid") {
+		const total = flt(row.total_amount);
+		const pct = flt(row.paid_percentage);
+		if (pct > 100) {
+			frappe.msgprint({
+				title: __("Invalid Percentage"),
+				message: __("Paid Percentage cannot be greater than 100%."),
+				indicator: "orange",
+			});
+			frappe.model.set_value(cdt, cdn, "paid_percentage", 100);
+			return;
+		}
+		const paid = (pct / 100) * total;
+		const remaining = Math.max(0, total - paid);
+		frappe.model.set_value(cdt, cdn, "paid_amount", paid);
+		frappe.model.set_value(cdt, cdn, "remaining_amount", remaining);
+	}
+}
+
 frappe.ui.form.on("Additional Salary Payment Details", {
 	pay_action(frm, cdt, cdn) {
-		const row = locals[cdt][cdn];
-		const total = flt(row.total_amount);
-
-		if (row.pay_action === "Pay") {
-			frappe.model.set_value(cdt, cdn, "paid_amount", total);
-			frappe.model.set_value(cdt, cdn, "remaining_amount", 0);
-			frappe.model.set_value(cdt, cdn, "paid_percentage", 100);
-		} else if (
-			row.pay_action === "Never Pay" ||
-			row.pay_action === "Paid Outside ERP Payroll"
-		) {
-			frappe.model.set_value(cdt, cdn, "paid_amount", 0);
-			frappe.model.set_value(cdt, cdn, "remaining_amount", 0);
-			frappe.model.set_value(cdt, cdn, "paid_percentage", 0);
-		} else if (row.pay_action === "On Hold") {
-			frappe.model.set_value(cdt, cdn, "paid_amount", 0);
-			frappe.model.set_value(cdt, cdn, "remaining_amount", total);
-			frappe.model.set_value(cdt, cdn, "paid_percentage", 0);
-		} else if (row.pay_action === "Partially Paid") {
-			const paid = flt(row.paid_amount);
-			frappe.model.set_value(cdt, cdn, "remaining_amount", Math.max(0, total - paid));
-		}
+		update_row_on_pay_action(cdt, cdn);
 	},
 
 	paid_amount(frm, cdt, cdn) {
-		const row = locals[cdt][cdn];
-		const total = flt(row.total_amount);
-		const paid = flt(row.paid_amount);
-
-		if (paid > 0 && paid > total) {
-			frappe.msgprint({
-				title: __("Invalid Paid Amount"),
-				message: __("Paid Amount must be less than or equal to Total Amount ({0}).", [
-					total,
-				]),
-				indicator: "orange",
-			});
-			frappe.model.set_value(cdt, cdn, "paid_amount", total);
-			return;
-		}
-
-		if (row.pay_action === "Partially Paid") {
-			const remaining = Math.max(0, total - paid);
-			const pct = total > 0 ? (paid / total) * 100 : 0;
-			frappe.model.set_value(cdt, cdn, "remaining_amount", remaining);
-			frappe.model.set_value(cdt, cdn, "paid_percentage", pct);
-		}
+		update_row_on_paid_amount(cdt, cdn);
 	},
 
 	paid_percentage(frm, cdt, cdn) {
-		const row = locals[cdt][cdn];
-		if (row.pay_action === "Partially Paid") {
-			const total = flt(row.total_amount);
-			const pct = flt(row.paid_percentage);
-			if (pct > 100) {
-				frappe.msgprint({
-					title: __("Invalid Percentage"),
-					message: __("Paid Percentage cannot be greater than 100%."),
-					indicator: "orange",
-				});
-				frappe.model.set_value(cdt, cdn, "paid_percentage", 100);
-				return;
-			}
-			const paid = (pct / 100) * total;
-			const remaining = Math.max(0, total - paid);
-			frappe.model.set_value(cdt, cdn, "paid_amount", paid);
-			frappe.model.set_value(cdt, cdn, "remaining_amount", remaining);
-		}
+		update_row_on_paid_percentage(cdt, cdn);
 	},
 });
 
@@ -196,73 +216,14 @@ frappe.ui.form.on("Previous Pending Additional Salary", {
 	},
 
 	pay_action(frm, cdt, cdn) {
-		const row = locals[cdt][cdn];
-		const total = flt(row.total_amount);
-
-		if (row.pay_action === "Pay") {
-			frappe.model.set_value(cdt, cdn, "paid_amount", total);
-			frappe.model.set_value(cdt, cdn, "remaining_amount", 0);
-			frappe.model.set_value(cdt, cdn, "paid_percentage", 100);
-		} else if (
-			row.pay_action === "Never Pay" ||
-			row.pay_action === "Paid Outside ERP Payroll"
-		) {
-			frappe.model.set_value(cdt, cdn, "paid_amount", 0);
-			frappe.model.set_value(cdt, cdn, "remaining_amount", 0);
-			frappe.model.set_value(cdt, cdn, "paid_percentage", 0);
-		} else if (row.pay_action === "On Hold") {
-			frappe.model.set_value(cdt, cdn, "paid_amount", 0);
-			frappe.model.set_value(cdt, cdn, "remaining_amount", total);
-			frappe.model.set_value(cdt, cdn, "paid_percentage", 0);
-		} else if (row.pay_action === "Partially Paid") {
-			const paid = flt(row.paid_amount);
-			frappe.model.set_value(cdt, cdn, "remaining_amount", Math.max(0, total - paid));
-		}
+		update_row_on_pay_action(cdt, cdn);
 	},
 
 	paid_amount(frm, cdt, cdn) {
-		const row = locals[cdt][cdn];
-		const total = flt(row.total_amount);
-		const paid = flt(row.paid_amount);
-
-		if (paid > 0 && paid > total) {
-			frappe.msgprint({
-				title: __("Invalid Paid Amount"),
-				message: __("Paid Amount must be less than or equal to Total Amount ({0}).", [
-					total,
-				]),
-				indicator: "orange",
-			});
-			frappe.model.set_value(cdt, cdn, "paid_amount", total);
-			return;
-		}
-
-		if (row.pay_action === "Partially Paid") {
-			const remaining = Math.max(0, total - paid);
-			const pct = total > 0 ? (paid / total) * 100 : 0;
-			frappe.model.set_value(cdt, cdn, "remaining_amount", remaining);
-			frappe.model.set_value(cdt, cdn, "paid_percentage", pct);
-		}
+		update_row_on_paid_amount(cdt, cdn);
 	},
 
 	paid_percentage(frm, cdt, cdn) {
-		const row = locals[cdt][cdn];
-		if (row.pay_action === "Partially Paid") {
-			const total = flt(row.total_amount);
-			const pct = flt(row.paid_percentage);
-			if (pct > 100) {
-				frappe.msgprint({
-					title: __("Invalid Percentage"),
-					message: __("Paid Percentage cannot be greater than 100%."),
-					indicator: "orange",
-				});
-				frappe.model.set_value(cdt, cdn, "paid_percentage", 100);
-				return;
-			}
-			const paid = (pct / 100) * total;
-			const remaining = Math.max(0, total - paid);
-			frappe.model.set_value(cdt, cdn, "paid_amount", paid);
-			frappe.model.set_value(cdt, cdn, "remaining_amount", remaining);
-		}
+		update_row_on_paid_percentage(cdt, cdn);
 	},
 });
