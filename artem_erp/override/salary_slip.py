@@ -134,58 +134,24 @@ class CustomSalarySlip(SalarySlip):
 	def calculate_lwp_ppl_and_absent_days_based_on_attendance(
 		self, holidays, daily_wages_fraction_for_half_day, consider_marked_attendance_on_holidays
 	):
-		"""Handle Absent attendance records that carry a non-LWP/PPL leave_type (e.g. Partial day)."""
-		lwp = 0
-		absent = 0
-
+		"""Clear unmapped leave_type on Absent rows before delegating to base SalarySlip."""
 		leave_type_map = self.get_leave_type_map()
-		attendance_details = self.get_employee_attendance(
-			start_date=self.start_date, end_date=self.actual_end_date
-		)
+		orig_get_employee_attendance = self.get_employee_attendance
 
-		for d in attendance_details:
-			if (
-				d.status in ("Half Day", "On Leave")
-				and d.leave_type
-				and d.leave_type not in leave_type_map.keys()
-			):
-				continue
+		def _sanitized_attendance(start_date, end_date):
+			rows = orig_get_employee_attendance(start_date=start_date, end_date=end_date)
+			for row in rows:
+				if row.status == "Absent" and row.leave_type and row.leave_type not in leave_type_map:
+					row.leave_type = None
+			return rows
 
-			# skip counting absent on holidays
-			if not consider_marked_attendance_on_holidays and getdate(d.attendance_date) in holidays:
-				if d.status in ["Absent", "Half Day"] or (
-					d.leave_type
-					and d.leave_type in leave_type_map.keys()
-					and not leave_type_map[d.leave_type]["include_holiday"]
-				):
-					continue
-
-			if d.leave_type and d.leave_type in leave_type_map:
-				fraction_of_daily_salary_per_leave = leave_type_map[d.leave_type][
-					"fraction_of_daily_salary_per_leave"
-				]
-
-			if d.status == "Half Day" and d.leave_type and d.leave_type in leave_type_map.keys():
-				equivalent_lwp = 1 - daily_wages_fraction_for_half_day
-
-				if leave_type_map[d.leave_type]["is_ppl"]:
-					equivalent_lwp *= (
-						fraction_of_daily_salary_per_leave if fraction_of_daily_salary_per_leave else 1
-					)
-				lwp += equivalent_lwp
-
-			elif d.status == "On Leave" and d.leave_type and d.leave_type in leave_type_map.keys():
-				equivalent_lwp = 1
-				if leave_type_map[d.leave_type]["is_ppl"]:
-					equivalent_lwp *= (
-						fraction_of_daily_salary_per_leave if fraction_of_daily_salary_per_leave else 1
-					)
-				lwp += equivalent_lwp
-
-			elif d.status == "Absent":
-				absent += 1
-
-		return lwp, absent
+		self.get_employee_attendance = _sanitized_attendance
+		try:
+			return super().calculate_lwp_ppl_and_absent_days_based_on_attendance(
+				holidays, daily_wages_fraction_for_half_day, consider_marked_attendance_on_holidays
+			)
+		finally:
+			self.__dict__.pop("get_employee_attendance", None)
 
 	def get_active_salary_component_overrides(self):
 		if hasattr(self, "_active_component_overrides_cache"):

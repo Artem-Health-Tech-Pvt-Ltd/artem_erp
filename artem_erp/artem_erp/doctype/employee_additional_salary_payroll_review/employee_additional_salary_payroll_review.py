@@ -27,6 +27,7 @@ class EmployeeAdditionalSalaryPayrollReview(Document):
 
 	def validate(self):
 		self.validate_dates()
+		self.validate_duplicate_review()
 		self.validate_paid_amount_limit()
 		self.calculate_remaining_amounts()
 		self.validate_is_reviewed_completion()
@@ -45,6 +46,38 @@ class EmployeeAdditionalSalaryPayrollReview(Document):
 		if self.payroll_from_date and self.payroll_to_date:
 			if getdate(self.payroll_to_date) < getdate(self.payroll_from_date):
 				frappe.throw(_("Payroll To Date cannot be earlier than Payroll From Date."))
+
+	def validate_duplicate_review(self):
+		if not (self.company and self.payroll_from_date and self.payroll_to_date):
+			return
+
+		filters = {
+			"company": self.company,
+			"payroll_from_date": self.payroll_from_date,
+			"payroll_to_date": self.payroll_to_date,
+			"docstatus": ["!=", 2],
+		}
+		if self.name:
+			filters["name"] = ["!=", self.name]
+
+		existing_review = frappe.db.get_value(
+			"Employee Additional Salary Payroll Review",
+			filters,
+			"name",
+		)
+		if existing_review:
+			frappe.throw(
+				_(
+					"An active Employee Additional Salary Payroll Review ({0}) already exists for {1} "
+					"for the period {2} to {3}. Please cancel the existing review before creating a new one."
+				).format(
+					existing_review,
+					self.company,
+					self.payroll_from_date,
+					self.payroll_to_date,
+				),
+				title=_("Duplicate Payroll Review"),
+			)
 
 	def validate_paid_amount_limit(self):
 		"""

@@ -591,8 +591,8 @@ def process_single_attendance_delayed_checkins(
 	)
 	if penalty_status:
 		att_doc.status = penalty_status
-		if att_doc.status == "Half Day" and half_day_status is None:
-			half_day_status = "Present"
+		if att_doc.status == "Half Day":
+			half_day_status = "Absent"
 	if hasattr(att_doc, "custom_penalty"):
 		att_doc.custom_penalty = penalty_val
 

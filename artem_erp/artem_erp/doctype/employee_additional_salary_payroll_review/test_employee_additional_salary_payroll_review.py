@@ -143,23 +143,28 @@ class TestEmployeeAdditionalSalaryPayrollReview(unittest.TestCase):
 		test_emp = "AHPL0178" if frappe.db.exists("Employee", "AHPL0178") else self.employee
 		test_date = "2027-02-01"
 		start_date, end_date = get_target_payroll_month(test_date)
-		abbr = frappe.db.get_value("Company", test_company, "abbr") or "AHPL"
-		expected_name = f"{abbr}-Feb-2027"
+		period_filters = {
+			"company": test_company,
+			"payroll_from_date": start_date,
+			"payroll_to_date": end_date,
+			"docstatus": ["!=", 2],
+		}
 
 		# Clean up any existing review for this test period
-		frappe.db.delete(
+		for existing_name in frappe.get_all(
 			"Employee Additional Salary Payroll Review",
-			{
+			filters={
 				"company": test_company,
 				"payroll_from_date": start_date,
 				"payroll_to_date": end_date,
 			},
-		)
-		cancel_and_delete("Employee Additional Salary Payroll Review", expected_name)
+			pluck="name",
+		):
+			cancel_and_delete("Employee Additional Salary Payroll Review", existing_name)
 
 		# 1. When NO additional salary exists for this month: review should NOT be created
 		create_monthly_payroll_reviews(test_date)
-		self.assertFalse(frappe.db.exists("Employee Additional Salary Payroll Review", expected_name))
+		self.assertFalse(frappe.db.exists("Employee Additional Salary Payroll Review", period_filters))
 
 		# 2. When an Additional Salary DOES exist for this month: review SHOULD be created
 		as_doc = frappe.new_doc("Additional Salary")
@@ -172,25 +177,22 @@ class TestEmployeeAdditionalSalaryPayrollReview(unittest.TestCase):
 		as_doc.insert()
 		as_doc.submit()
 
+		created_review = None
 		try:
 			create_monthly_payroll_reviews(test_date)
-			self.assertTrue(frappe.db.exists("Employee Additional Salary Payroll Review", expected_name))
+			created_review = frappe.db.get_value(
+				"Employee Additional Salary Payroll Review", period_filters, "name"
+			)
+			self.assertTrue(created_review)
 
 			# 3. Idempotent: running again does not duplicate the review
 			create_monthly_payroll_reviews(test_date)
-			review_count = frappe.db.count(
-				"Employee Additional Salary Payroll Review",
-				{
-					"company": test_company,
-					"payroll_from_date": start_date,
-					"payroll_to_date": end_date,
-					"docstatus": ["!=", 2],
-				},
-			)
+			review_count = frappe.db.count("Employee Additional Salary Payroll Review", period_filters)
 			self.assertEqual(review_count, 1)
 
 		finally:
-			cancel_and_delete("Employee Additional Salary Payroll Review", expected_name)
+			if created_review:
+				cancel_and_delete("Employee Additional Salary Payroll Review", created_review)
 			if as_doc:
 				cancel_and_delete("Additional Salary", as_doc.name)
 
@@ -202,9 +204,16 @@ class TestEmployeeAdditionalSalaryPayrollReview(unittest.TestCase):
 		start_date, end_date = get_target_payroll_month(test_date)
 
 		# Ensure a review document exists in Draft
-		abbr = frappe.db.get_value("Company", self.company, "abbr")
-		review_name = f"{abbr}-Oct-2026"
-		frappe.db.delete("Employee Additional Salary Payroll Review", review_name)
+		for existing_name in frappe.get_all(
+			"Employee Additional Salary Payroll Review",
+			filters={
+				"company": self.company,
+				"payroll_from_date": start_date,
+				"payroll_to_date": end_date,
+			},
+			pluck="name",
+		):
+			cancel_and_delete("Employee Additional Salary Payroll Review", existing_name)
 
 		review_doc = frappe.new_doc("Employee Additional Salary Payroll Review")
 		review_doc.company = self.company
@@ -249,7 +258,7 @@ class TestEmployeeAdditionalSalaryPayrollReview(unittest.TestCase):
 			self.assertEqual(len(matching_rows), 1)
 
 		finally:
-			cancel_and_delete("Employee Additional Salary Payroll Review", review_name)
+			cancel_and_delete("Employee Additional Salary Payroll Review", review_doc.name)
 			as_doc.cancel()
 			frappe.delete_doc("Additional Salary", as_doc.name, force=True)
 
@@ -911,3 +920,57 @@ class TestEmployeeAdditionalSalaryPayrollReview(unittest.TestCase):
 				cancel_and_delete("Additional Salary", as_oct.name)
 			if as_missed:
 				cancel_and_delete("Additional Salary", as_missed.name)
+
+	def test_single_non_cancelled_review_per_company_and_period(self):
+		"""
+		Enforces at most one non-cancelled review for the same company and date range,
+		while allowing a replacement after cancelling the existing review.
+		"""
+		from_date = "2026-12-01"
+		to_date = "2026-12-31"
+		review1 = None
+		review2 = None
+		replacement = None
+
+		try:
+			review1 = frappe.new_doc("Employee Additional Salary Payroll Review")
+			review1.company = self.company
+			review1.payroll_from_date = from_date
+			review1.payroll_to_date = to_date
+			review1.status = "Draft"
+			review1.insert()
+
+			# Second active review for same company and exact period must fail
+			review2 = frappe.new_doc("Employee Additional Salary Payroll Review")
+			review2.company = self.company
+			review2.payroll_from_date = from_date
+			review2.payroll_to_date = to_date
+			review2.status = "Draft"
+			self.assertRaises(frappe.ValidationError, review2.insert)
+
+			# Submitting the first review still blocks creating another active review
+			review1.submit()
+			review2 = frappe.new_doc("Employee Additional Salary Payroll Review")
+			review2.company = self.company
+			review2.payroll_from_date = from_date
+			review2.payroll_to_date = to_date
+			review2.status = "Draft"
+			self.assertRaises(frappe.ValidationError, review2.insert)
+
+			# Cancelling the first review allows creating and submitting a replacement with the next sequence
+			review1.cancel()
+			replacement = frappe.new_doc("Employee Additional Salary Payroll Review")
+			replacement.company = self.company
+			replacement.payroll_from_date = from_date
+			replacement.payroll_to_date = to_date
+			replacement.status = "Draft"
+			replacement.insert()
+			replacement.submit()
+
+			self.assertNotEqual(review1.name, replacement.name)
+			self.assertEqual(replacement.docstatus, 1)
+		finally:
+			if replacement and replacement.name:
+				cancel_and_delete("Employee Additional Salary Payroll Review", replacement.name)
+			if review1 and review1.name:
+				cancel_and_delete("Employee Additional Salary Payroll Review", review1.name)
